@@ -1,0 +1,83 @@
+namespace nudgeos
+
+/// Wednesday 30 December 2026.
+priv const TODAY: i64 = 20817
+
+test "days in plain words" {
+    assert new_task("call the bank tomorrow", TODAY) == Task { title: "Call the bank", due: TODAY + 1 }
+    assert new_task("call the bank on Monday at 5 pm.", TODAY) == Task { title: "Call the bank at 5 pm", due: TODAY + 5 }
+    assert new_task("tomorrow buy milk", TODAY) == Task { title: "Buy milk", due: TODAY + 1 }
+    assert new_task("pay rent by 3rd January", TODAY) == Task { title: "Pay rent", due: TODAY + 4 }
+    assert new_task("pay rent on January 3", TODAY) == Task { title: "Pay rent", due: TODAY + 4 }
+    assert new_task("pay tax on the 5th of March", TODAY).due == TODAY + 65
+    assert new_task("gym next Wednesday", TODAY) == Task { title: "Gym", due: TODAY + 7 }
+}
+
+test "a day inside the task stays in the task" {
+    assert new_task("send the Monday report to Sam", TODAY) == Task { title: "Send the Monday report to Sam" }
+    assert new_task("read 5 pages", TODAY) == Task { title: "Read 5 pages" }
+    assert new_task("party on 31 June", TODAY) == Task { title: "Party on 31 June" }
+    assert new_task("tomorrow", TODAY) == Task { title: "Tomorrow" }
+    assert new_task("मम्मी को call tomorrow", TODAY) == Task { title: "मम्मी को call", due: TODAY + 1 }
+}
+
+test "the file reads back as it was written, and a broken one is refused" {
+    let v: Vec<Task> = Vec.new()
+    v.push(Task { title: "Call the bank", due: TODAY })
+    v.push(Task { title: "Buy milk", done: true })
+    let text = write_tasks(v)
+    assert text == "open\t2026-12-30\tCall the bank\ndone\t-\tBuy milk\n"
+    assert read_tasks(text) == .Some(v)
+    assert read_tasks("open\tsoon\tX\n") == .None
+    assert read_tasks("hello\n") == .None
+    assert read_tasks("").is_some()
+}
+
+test "a task can never break the file" {
+    let v: Vec<Task> = Vec.new()
+    v.push(new_task("one\ttwo\nopen\t-\tthree", TODAY))
+    match read_tasks(write_tasks(v)) {
+        .Some(back) => assert back.len() == 1
+        .None => assert false
+    }
+}
+
+priv fn some_tasks() -> Vec<Task> {
+    let v: Vec<Task> = Vec.new()
+    v.push(Task { title: "Buy milk" })
+    v.push(Task { title: "Pay the electricity bill", due: TODAY + 3 })
+    v.push(Task { title: "Old thing", done: true })
+    v.push(Task { title: "Pay the water bill", due: TODAY - 1 })
+    v
+}
+
+test "soonest first" {
+    assert list_text(some_tasks(), TODAY) == "Next: Pay the water bill (late, 29 Dec)\n2. Pay the electricity bill (Saturday, 2 Jan)\n3. Buy milk"
+    let none: Vec<Task> = Vec.new()
+    assert list_text(none, TODAY) == "Nothing to do. Enjoy it."
+}
+
+test "finding the task that is meant" {
+    let v = some_tasks()
+    assert find_task(v, "one") == .Some(3)
+    assert find_task(v, "task 3") == .Some(0)
+    assert find_task(v, "9") == .None
+    assert find_task(v, "paid the electricity bill") == .Some(1)
+    assert find_task(v, "the milk") == .Some(0)
+    assert find_task(v, "pay the bill") == .None
+    assert find_task(v, "the old thing") == .None
+    assert find_task(v, "my homework") == .None
+    assert find_task(v, "") == .None
+}
+
+priv fn on(said: str) -> str { iso_day(new_task(said, day_number("2026-12-30")).due) }
+
+test "days people really say" {
+    let today = day_number("2026-12-30") // a Wednesday
+    assert on("pay rent the day after tomorrow") == "2027-01-01" && new_task("pay rent the day after tomorrow", today).title == "Pay rent"
+    assert on("call mum tomorrow morning") == "2026-12-31" && new_task("call mum tomorrow morning", today).title == "Call mum in the morning"
+    assert on("pay rent tonight") == "2026-12-30" && on("call Priya friday 3pm") == "2027-01-01"
+    assert on("renew it in 3 days") == "2027-01-02" && on("send it in two weeks") == "2027-01-13" && on("plan next week") == "2027-01-06"
+    assert on("pay on the 15th") == "2027-01-15" && on("pay 15/1") == "2027-01-15" && on("report by next friday please") == "2027-01-01"
+    assert new_task("pay 3/4", today).due == NO_DAY && new_task("send the Monday report", today).due == NO_DAY
+}

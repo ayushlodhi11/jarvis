@@ -1,0 +1,94 @@
+/// Challenges against real distance. Pure: the host hands over plain facts, and every number is worked out here,
+/// never by a model.
+/// Facts, one per line, split by tabs:
+///   C id title goal unit type start end mode sports(,)    a challenge
+///   R start                                               Strava was read from this day on
+///   M                                                     Strava had more than was read
+///   A id day sport metres                                 one activity
+namespace nudgeos
+
+pub const FITNESS_SETUP: str = "To see your challenges here, once:\n1. Open go-run.pages.dev, connect with Strava and join a challenge.\n2. Connect Strava in Claude: Settings, Connectors.\n3. In Terminal: claude mcp add -s user -t http gorun https://go-run.pages.dev/mcp\n4. Then: claude mcp login gorun"
+
+pub fn fitness_question(today: str) -> str {
+    "Today is ${today}. Call the gorun list_my_memberships tool. Call gorun get_challenge once for each approved challenge with startDate on or before today and endDate on or after today. Then call the Strava list_activities tool with range_start set to the earliest of those startDates plus T00:00:00, range_end ${today}T23:59:59 and first 50. While has_next_page is true, call it again with after set to end_cursor. Then reply only: ok"
+}
+
+pub fn whole(s: str) -> i64 {
+    let n: i64 = 0
+    if s.len() == 0 || s.len() > 12 { return 0 }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return 0 }
+        n = n * 10 + (b.to_i64() - 48)
+    }
+    n
+}
+
+/// Metres as kilometres with one decimal. What is left is rounded up, so "0 left" is never said too early.
+pub fn km(metres: i64, up: bool) -> str {
+    let tenths = (metres + (if up { 99 } else { 0 })) / 100
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+/// None when no challenge came back: then the setup steps are shown.
+pub fn fitness_report(raw: str, today: i64, hour: u64) -> Option<str> {
+    let read_from = NO_DAY
+    let more = false
+    for line in raw.split("\n") {
+        let p = line.split("\t")
+        if p[0] == "R" && p.len() == 2 {
+            let d = day_number(p[1])
+            if d != NO_DAY && (read_from == NO_DAY || d < read_from) { read_from = d }
+        }
+        if p[0] == "M" { more = true }
+    }
+    let out = ""
+    for line in raw.split("\n") {
+        let p = line.split("\t")
+        if p[0] != "C" || p.len() != 10 { continue }
+        let start = day_number(p[6])
+        let end = day_number(p[7])
+        if start == NO_DAY || end == NO_DAY || start > today || end < today { continue }
+        if out.len() > 0 { out.push("\n\n") }
+        out.push("${p[2]}\n")
+        let goal = whole(p[3]) * 1000
+        if p[5] != "distance" || p[4] != "km" || goal == 0 {
+            out.push("  Goal: ${p[3]} ${p[4]}. I can only count kilometres so far.")
+            continue
+        }
+        if read_from == NO_DAY || read_from > start || more {
+            out.push("  Goal: ${p[3]} km. I could not read all of your Strava, so I will not guess how far you are.")
+            continue
+        }
+        let done = distance(raw, start, end, p[9])
+        out.push("  ${km(done, false)} of ${p[3]} km")
+        if done >= goal {
+            out.push(". Done!")
+            continue
+        }
+        // Late in the evening, today is no longer a day to plan with, unless it is the last one.
+        let days = end - today + 1
+        if hour >= 21 && days > 1 { days -= 1 }
+        let left = goal - done
+        out.push(", ${km(left, true)} km left\n  ")
+        if days == 1 { out.push(if hour >= 21 && end > today { "Tomorrow is the last day." } else { "This is the last day." }) }
+        else { out.push("${days} days: ${km((left + days - 1) / days, true)} km a day") }
+        if p[8] == "collaborative" { out.push("\n  The group shares this goal; this is your own part.") }
+    }
+    if out.len() == 0 { .None } else { .Some(out) }
+}
+
+priv fn distance(raw: str, start: i64, end: i64, sports: str) -> i64 {
+    let kinds = sports.split(",")
+    let seen: Vec<str> = Vec.new()
+    let sum: i64 = 0
+    for line in raw.split("\n") {
+        let p = line.split("\t")
+        if p[0] != "A" || p.len() != 5 || seen.contains(p[1]) { continue }
+        let day = day_number(p[2])
+        if day == NO_DAY || day < start || day > end || !kinds.contains(p[3]) { continue }
+        seen.push(p[1].clone())
+        sum += whole(p[4])
+    }
+    sum
+}

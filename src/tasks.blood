@@ -1,0 +1,303 @@
+/// The task list. Pure: text in, text out, today's day passed in, so every path is testable.
+/// The file is plain text the person owns: "open<TAB>2027-01-05<TAB>Call the bank", one task per line.
+namespace nudgeos
+
+/// A task without a day.
+pub const NO_DAY: i64 = -1
+/// How many tasks fit on the panel.
+pub const LIST_MAX: u64 = 7
+pub const MAX_TITLE_BYTES: u64 = 300
+
+@derive(Eq)
+pub struct Task {
+    title: str
+    /// Days since 1 January 1970, or `NO_DAY`.
+    due: i64 = NO_DAY
+    done: bool = false
+}
+
+/// None when any line is not a task: then nothing may be saved over the file.
+pub fn read_tasks(text: str) -> Option<Vec<Task>> {
+    let out: Vec<Task> = Vec.new()
+    for line in text.split("\n") {
+        if line.trim().len() == 0 { continue }
+        let part = line.split("\t")
+        if part.len() != 3 { return .None }
+        if part[0] != "open" && part[0] != "done" { return .None }
+        let due = NO_DAY
+        if part[1] != "-" {
+            due = day_number(part[1])
+            if due == NO_DAY { return .None }
+        }
+        out.push(Task { title: part[2].clone(), due: due, done: part[0] == "done" })
+    }
+    .Some(out)
+}
+
+pub fn write_tasks(tasks: Vec<Task>) -> str {
+    let out = ""
+    for i in 0..tasks.len() {
+        let day = if tasks[i].due == NO_DAY { "-" } else { iso_day(tasks[i].due) }
+        let state = if tasks[i].done { "done" } else { "open" }
+        out.push("${state}\t${day}\t${tasks[i].title}\n")
+    }
+    out
+}
+
+pub fn day_number(s: str) -> i64 {
+    let n = try { std.time.days_from_civil(std.time.parse_date(s)?) } catch { std.Malformed { .. } => NO_DAY }
+    if n < 0 { NO_DAY } else { n }
+}
+
+priv fn date_of(day: i64) -> std.time.Date {
+    std.time.civil_from_days(if day < 0 || day > 2900000 { 0 } else { day })
+}
+
+pub fn iso_day(day: i64) -> str {
+    let d = date_of(day)
+    "${d}"
+}
+
+/// Open tasks: the soonest day first, those without a day last, otherwise as they were added.
+pub fn open_order(tasks: Vec<Task>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..tasks.len() {
+        if tasks[i].done { continue }
+        out.push(i)
+        let j = out.len() - 1
+        while j > 0 && sooner(tasks[out[j]].due, tasks[out[j - 1]].due) {
+            out.swap(j, j - 1)
+            j -= 1
+        }
+    }
+    out
+}
+
+priv fn sooner(a: i64, b: i64) -> bool { a != NO_DAY && (b == NO_DAY || a < b) }
+
+pub fn day_words(day: i64, today: i64) -> str {
+    if day == NO_DAY { return "" }
+    if day == today { return "today" }
+    if day == today + 1 { return "tomorrow" }
+    let d = date_of(day)
+    let nth: u8 = d.day
+    let short = "${nth} ${std.time.month_short(d.month)}"
+    if day < today { return "late, ${short}" }
+    if day < today + 7 { return "${std.time.weekday_long(std.time.weekday(d))}, ${short}" }
+    short
+}
+
+pub fn task_line(t: Task, today: i64) -> str {
+    let day = day_words(t.due, today)
+    if day.len() == 0 { t.title.clone() } else { "${t.title} (${day})" }
+}
+
+pub fn list_text(tasks: Vec<Task>, today: i64) -> str {
+    let order = open_order(tasks)
+    if order.len() == 0 { return "Nothing to do. Enjoy it." }
+    let out = "Next: ${task_line(tasks[order[0]], today)}"
+    let last = if order.len() < LIST_MAX { order.len() } else { LIST_MAX }
+    for n in 1..last { out.push("\n${n + 1}. ${task_line(tasks[order[n]], today)}") }
+    if order.len() > last { out.push("\nand ${order.len() - last} more") }
+    out
+}
+
+// ---- days in plain words
+
+priv const WEEKDAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+priv const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+
+/// 1 January 1970 was a Thursday. Monday is 0.
+priv fn weekday_of(day: i64) -> i64 { (day + 3) % 7 }
+
+priv fn small_number(s: str) -> i64 {
+    let t = s.clone()
+    for tail in ["st", "nd", "rd", "th"] {
+        if t.len() > 2 && t.ends_with(tail) { t = t[0..(t.len() - 2)].clone() }
+    }
+    if t.len() == 0 || t.len() > 3 { return -1 }
+    let n: i64 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < 48 || b > 57 { return -1 }
+        n = n * 10 + b.to_i64() - 48
+    }
+    n
+}
+
+priv fn month_of(s: str) -> i64 {
+    for i in 0..12 {
+        if s == MONTHS[i] || (s.len() == 3 && MONTHS[i].starts_with(s)) { return i.to_i64() + 1 }
+    }
+    0
+}
+
+/// The next time this day of this month comes, today included. `NO_DAY` for 31 June and the like.
+priv fn next_date(day: i64, month: i64, today: i64) -> i64 {
+    let year = date_of(today).year
+    for add in 0..2 {
+        let mm = if month < 10 { "0${month}" } else { "${month}" }
+        let dd = if day < 10 { "0${day}" } else { "${day}" }
+        let n = day_number("${year.to_i64() + add.to_i64()}-${mm}-${dd}")
+        if n != NO_DAY && n >= today { return n }
+    }
+    NO_DAY
+}
+
+@derive(Copy)
+priv struct Found { from: u64, to: u64, day: i64 }
+
+/// A day that starts at word `i`: how many words it takes and which day it is.
+priv fn day_at(low: Vec<str>, i: u64, today: i64) -> Found {
+    let w = low[i].clone()
+    if w == "today" { return Found { from: i, to: i + 1, day: today } }
+    if w == "tonight" { return Found { from: i, to: i, day: today } }
+    let next = if i + 1 < low.len() { low[i + 1].clone() } else { "" }
+    let third = if i + 2 < low.len() { low[i + 2].clone() } else { "" }
+    if w == "the" && next == "day" && third == "after" && i + 3 < low.len() && low[i + 3] == "tomorrow" { return Found { from: i, to: i + 4, day: today + 2 } }
+    if w == "day" && next == "after" && third == "tomorrow" { return Found { from: i, to: i + 3, day: today + 2 } }
+    if w == "next" && next == "week" { return Found { from: i, to: i + 2, day: today + 7 } }
+    if w == "in" && (third == "days" || third == "day" || third == "weeks" || third == "week") {
+        let many = if next == "a" || next == "one" { 1 } else { small_number(next) }
+        for k in 0..9 { if next == NUMBERS[k] { many = k.to_i64() + 1 } }
+        if many > 0 { return Found { from: i, to: i + 3, day: today + many * (if third.starts_with("week") { 7 } else { 1 }) } }
+    }
+    // 15/1 can only be 15 January. 3/4 is April in one country and March in another, so it is left alone.
+    let slash = w.split("/")
+    if slash.len() == 2 {
+        let x = small_number(slash[0])
+        let y = small_number(slash[1])
+        if x > 12 && y > 0 && y <= 12 { return Found { from: i, to: i + 1, day: next_date(x, y, today) } }
+        if y > 12 && x > 0 && x <= 12 { return Found { from: i, to: i + 1, day: next_date(y, x, today) } }
+    }
+    if w == "tomorrow" { return Found { from: i, to: i + 1, day: today + 1 } }
+    for d in 0..7 {
+        if w == WEEKDAYS[d] {
+            let ahead = (d.to_i64() - weekday_of(today) + 7) % 7
+            return Found { from: i, to: i + 1, day: today + (if ahead == 0 { 7 } else { ahead }) }
+        }
+    }
+    let n = small_number(w)
+    if n > 0 && i + 1 < low.len() {
+        let k = if low[i + 1] == "of" { i + 2 } else { i + 1 }
+        if k < low.len() && month_of(low[k]) > 0 { return Found { from: i, to: k + 1, day: next_date(n, month_of(low[k]), today) } }
+    }
+    if month_of(w) > 0 && i + 1 < low.len() && small_number(low[i + 1]) > 0 {
+        return Found { from: i, to: i + 2, day: next_date(small_number(low[i + 1]), month_of(w), today) }
+    }
+    // "the 15th" without a month: this month's or the next one's.
+    if n > 0 && n <= 31 && w.len() > 2 && !(w.byte(w.len() - 1) < 58) {
+        let start = if i > 0 && low[i - 1] == "the" { i - 1 } else { i }
+        let m = date_of(today).month.to_i64()
+        let soon = NO_DAY
+        for k in 0..4 {
+            let d = next_date(n, (m - 1 + k.to_i64()) % 12 + 1, today)
+            if d != NO_DAY && (soon == NO_DAY || d < soon) { soon = d }
+        }
+        return Found { from: start, to: i + 1, day: soon }
+    }
+    Found { from: i, to: i, day: NO_DAY }
+}
+
+/// What may follow a day that is a date and not part of a name: "friday 3pm", "tomorrow morning".
+priv fn is_time(w: str) -> bool {
+    if one_of(w, ["at", "morning", "afternoon", "evening", "night", "before", "after", "by", "around"]) { return true }
+    w.len() > 0 && w.byte(0) >= 48 && w.byte(0) <= 57 && (w.ends_with("am") || w.ends_with("pm") || w.contains(":"))
+}
+
+/// "call the bank on Monday at 5 pm" is the task "Call the bank at 5 pm", due Monday. A day counts only at the
+/// start, at the end, or before "at": in "send the Monday report" it belongs to the task.
+pub fn new_task(said: str, today: i64) -> Task {
+    let word: Vec<str> = Vec.new()
+    let low: Vec<str> = Vec.new()
+    for w in said.replace("\t", " ").replace("\n", " ").split(" ") {
+        if w.len() == 0 { continue }
+        word.push(w.clone())
+        low.push(std.text.ascii_lower_str(bare(w)))
+    }
+    while low.len() > 1 && one_of(low[low.len() - 1], ["please", "thanks"]) {
+        let _ = low.try_remove(low.len() - 1)
+        let _ = word.try_remove(word.len() - 1)
+    }
+    let got = Found { from: 0, to: 0, day: NO_DAY }
+    for i in 0..low.len() {
+        if got.day != NO_DAY && i < got.to { continue }
+        let f = day_at(low, i, today)
+        if f.day == NO_DAY { continue }
+        // "every monday" and "monday or tuesday" are not one day.
+        if i > 0 && one_of(low[i - 1], ["every", "or", "and", "each"]) { continue }
+        if f.to < low.len() && one_of(low[f.to], ["or", "and"]) { continue }
+        while f.from > 0 && one_of(low[f.from - 1], ["on", "by", "for", "next", "this", "due"]) { f.from -= 1 }
+        if f.to == low.len() || f.from == 0 || is_time(low[f.to]) || low[i] == "tonight" { got = f }
+    }
+    let title = ""
+    for i in 0..word.len() {
+        if got.day != NO_DAY && i >= got.from && i < got.to { continue }
+        if title.len() > 0 { title.push(" ") }
+        if got.day != NO_DAY && i == got.to && i > 0 && one_of(low[i], ["morning", "afternoon", "evening"]) { title.push("in the ") }
+        title.push(word[i])
+    }
+    title = bare(title)
+    // "tomorrow to call mom"
+    if got.day != NO_DAY && got.from == 0 && title.starts_with("to ") { title = title[3..title.len()].clone() }
+    if title.len() == 0 { return Task { title: capital(bare(said)) } }
+    Task { title: capital(title), due: got.day }
+}
+
+pub fn capital(s: str) -> str {
+    if s.len() == 0 { return "" }
+    let first = s.byte(0)
+    if first < 97 || first > 122 { return s.clone() }
+    let out = ""
+    out.push_byte(first - 32)
+    out.push(s[1..s.len()])
+    out
+}
+
+// ---- which task is meant
+
+priv const NUMBERS: [str; 9] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+priv fn one_of(w: str, set: Vec<str>) -> bool { set.contains(w) }
+
+pub fn key_words(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for w in std.text.ascii_lower_str(s).split(" ") {
+        let b = bare(w)
+        if b.len() > 0 && !one_of(b, ["the", "a", "an", "my", "to", "and", "of", "for", "is", "i", "it", "with"]) { out.push(b) }
+    }
+    out
+}
+
+/// The list number that was said, or 0.
+pub fn said_number(what: str) -> u64 {
+    let w = bare(std.text.ascii_lower_str(what))
+    for lead in ["task ", "number ", "task number "] {
+        if w.starts_with(lead) { w = w[lead.len()..w.len()].clone() }
+    }
+    for i in 0..9 { if w == NUMBERS[i] || w == "${i + 1}" { return i + 1 } }
+    0
+}
+
+/// The one open task these words mean. None when no task fits, or two fit equally well.
+pub fn find_task(tasks: Vec<Task>, what: str) -> Option<u64> {
+    let order = open_order(tasks)
+    let n = said_number(what)
+    if n > 0 { return if n <= order.len() { .Some(order[n - 1]) } else { .None } }
+    let said = key_words(what)
+    let best: u64 = 0
+    let at: u64 = 0
+    let tie = false
+    for k in 0..order.len() {
+        let title = key_words(tasks[order[k]].title)
+        let same: u64 = 0
+        for w in title { if said.contains(w) { same += 1 } }
+        if same == 0 || (same * 2 < title.len() && same < said.len()) { continue }
+        if same == best { tie = true }
+        if same > best {
+            best = same
+            at = order[k]
+            tie = false
+        }
+    }
+    if best == 0 || tie { .None } else { .Some(at) }
+}

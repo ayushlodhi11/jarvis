@@ -1,0 +1,32 @@
+namespace nudgeos
+
+priv const SAMPLE: str = "C\tc1\tSample month\t100\tkm\tdistance\t2026-12-01\t2026-12-31\tcollaborative\tRun,Walk\nC\tc2\tOld one\t50\tkm\tdistance\t2026-11-01\t2026-11-30\trace\tRun\nR\t2026-12-01\nA\ta1\t2026-12-02\tRun\t80000\nA\ta1\t2026-12-02\tRun\t80000\nA\ta2\t2026-12-03\tWalk\t5640\nA\ta3\t2026-12-04\tYoga\t9000\nA\ta4\t2026-11-30\tRun\t9000"
+
+test "distance is counted once, by day and sport" {
+    let today = day_number("2026-12-30")
+    assert fitness_report(SAMPLE, today, 12) == .Some("Sample month\n  85.6 of 100 km, 14.4 km left\n  2 days: 7.2 km a day\n  The group shares this goal; this is your own part.")
+    match fitness_report(SAMPLE, today, 22) { .Some(t) => assert t.contains("Tomorrow is the last day."), .None => assert false }
+    match fitness_report("${SAMPLE}\nA\ta9\t2026-12-05\tRun\t14360", today, 12) { .Some(t) => assert t.contains("100 of 100 km. Done!"), .None => assert false }
+}
+
+test "no guessing when something was not read" {
+    let today = day_number("2026-12-30")
+    for bad in [SAMPLE.replace("R\t2026-12-01", "R\t2026-12-20"), SAMPLE.replace("R\t2026-12-01", "x"), "${SAMPLE}\nM"] {
+        match fitness_report(bad, today, 12) { .Some(t) => assert t.contains("I will not guess"), .None => assert false }
+    }
+    assert fitness_report("", today, 12) == .None
+    assert km(14359, true) == "14.4" && km(14301, false) == "14.3" && km(3000, false) == "3"
+}
+
+test "what the security check found" {
+    // The words after "private" are never treated as a name when they may hold a value.
+    for s in ["passport number = A123", "wifi is hunter2", "note: x"] { assert private_ask(s).verb == PrivateVerb.Unclear && private_ask(s).name == "" }
+    assert understand("Private. Save wifi is hunter2") == Ask.Private("Save wifi is hunter2")
+    assert private_ask("Save wifi is hunter2").verb == PrivateVerb.Save
+    for s in ["Privet save wifi = hunter2", "save wifi hunter2", "my wifi is x", "the login is bob"] { assert sounds_private(s) }
+    assert has_long_number("note 4111 1111 now") && !has_long_number("buy 12 eggs")
+    let v: Vec<Secret> = Vec.new()
+    v.push(Secret { name: "Mum passport number", value: "2" })
+    assert exact_secret(v, "passport") == .None && exact_secret(v, "mum passport number") == .Some(0)
+    assert understand("My fitness.") == Ask.Fitness && understand("my challenges") == Ask.Fitness
+}

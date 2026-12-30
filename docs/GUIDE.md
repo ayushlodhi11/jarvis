@@ -1,0 +1,273 @@
+# NudgeOS guide
+
+1. [Set up](#1-set-up)
+2. [Use it](#2-use-it)
+3. [Test every feature](#3-test-every-feature)
+4. [Where things are kept](#4-where-things-are-kept)
+5. [When something is wrong](#5-when-something-is-wrong)
+
+---
+
+## 1. Set up
+
+### The app
+
+1. Install Apple's Command Line Tools: `xcode-select --install`
+2. Get the code: `git clone https://github.com/ayushlodhi11/nudgeos.git && cd nudgeos`
+3. Get the parts: `scripts/get-parts.sh` (about 3.6 GB, once; every file is checked)
+4. Build: `scripts/build.sh`
+5. Sign: `scripts/sign-local.sh ~/Library/Caches/nudgeos/build/NudgeOS.app`
+6. Copy `NudgeOS.app` from `~/Library/Caches/nudgeos/build` to Applications and open it.
+
+NudgeOS has no window and no Dock icon. It waits for ⌃Space. Its small icon in the menu bar has Help, Start at login and Quit.
+
+**Why sign?** The script makes a certificate that lives only on your Mac. With it, macOS sees every new build as the same app and keeps your permissions.
+
+### Two permissions
+
+macOS asks for each one the first time it is needed.
+
+| Permission | For | Where |
+|---|---|---|
+| Microphone | hearing you | System Settings → Privacy & Security → Microphone |
+| Accessibility | typing for you, and replacing selected text | System Settings → Privacy & Security → Accessibility |
+
+If another app or macOS already uses ⌃Space, NudgeOS tells you when it starts. Free it in System Settings → Keyboard → Keyboard Shortcuts → Input Sources, or pick other keys: open the menu from the menu bar icon and type "shortcut for talk is control option space".
+
+### Optional: Claude and Codex
+
+Install [Claude Code](https://code.claude.com) or Codex and sign in to it in Terminal. NudgeOS uses that sign-in; it never sees your password or key.
+
+More than one account? Make `~/Library/Application Support/NudgeOS/accounts.txt`, one line each, with tabs between the three parts:
+
+```text
+claude	Work	/Users/you/.claude-work
+claude	Home	/Users/you/.claude
+codex	Codex	/Users/you/.codex
+```
+
+### Optional: fitness, with GoRun and Strava
+
+[GoRun](https://go-run.pages.dev) is where group challenges live. Strava has your runs.
+
+1. **Make a GoRun account:** open [go-run.pages.dev](https://go-run.pages.dev) and choose **Connect with Strava**. Your Strava sign-in is your GoRun account. Then join a challenge.
+2. **Connect Strava to Claude:** on claude.ai, Settings → Connectors → Strava.
+3. **Connect GoRun to Claude Code**, in Terminal:
+
+   ```bash
+   claude mcp add -s user -t http gorun https://go-run.pages.dev/mcp
+   claude mcp login gorun
+   ```
+
+   A browser page opens. Approve it.
+4. Say "my fitness".
+
+Do step 3 on every Mac where you want this. GoRun shares your challenges, not your progress; NudgeOS adds up the kilometres from Strava.
+
+### Optional: login codes
+
+Install the command line tool of [1Password](https://developer.1password.com/docs/cli/) (`op`) and sign in to it. The codes stay in your password manager.
+
+---
+
+## 2. Use it
+
+**Three moves are enough:**
+
+| Move | What happens |
+|---|---|
+| Hold ⌃Space, talk, let go | it does what you said |
+| Tap ⌃Space | the menu: type to search, Return runs the marked row |
+| Esc | closes anything |
+
+If it misunderstands, tap ⌃Space and pick what you meant. For fixing text, tasks, usage, fitness, help and the nudge it remembers your phrase.
+
+### Fix my text
+
+Select text in any app, press **⌃⌥F**. The fixed text takes its place. **⌘Z** undoes it. Where text cannot be changed, such as a web page, the fixed text is shown and copied instead.
+
+### Dictate
+
+Hold **⌃⇧Space**, talk, let go. Your words are typed where the cursor is. It never presses Return and never types into password fields.
+
+### Tasks
+
+| Say | Does |
+|---|---|
+| "add a task, call the bank tomorrow" | adds it, with the date |
+| "what's next?" or ⌃⌥T | shows your list; ↓ and Return, or a click, finishes a task |
+| "done with the bank" | finishes it |
+| "undo" | takes back the last change |
+
+Days it knows: today, tonight, tomorrow, the day after tomorrow, Friday, next week, in 3 days, 14 January, the 15th, 15/1. If it found none, it says "No date". It cannot ring you yet.
+
+### Ask
+
+| Say | Who answers |
+|---|---|
+| "ask, why is the sky blue?" | the model on your Mac |
+| "ask Claude…" | Claude, online |
+| "ask Codex…" | Codex, online |
+| "answer with Claude" | makes Claude the one who answers "ask" |
+| "copy that" | copies the last answer |
+
+The local model is small. It can be wrong about facts.
+
+The menu shows who gets a question: "Ask your Mac" or "Ask Claude (online)". Before a question goes online, NudgeOS looks at it:
+
+- a card number, an ID, a key or "my PIN is …": nobody gets it
+- it may hold something private, such as "why is my wifi password…": you choose, with a key press, who sees it
+
+This looks for common words and patterns. It cannot catch everything, so think before you send.
+
+### AI usage
+
+Press **⌃⌥U** or say "my usage". The first page has your limits, today and this week. **→** goes deeper: hours, days, weeks, projects, models, apps. The numbers are counted on your Mac by [ccusage](https://github.com/ccusage/ccusage), with the internet blocked for it. The dollar figure is what the same use would cost on the API, not your bill.
+
+### Private
+
+For IDs, Wi-Fi passwords and other things nobody else should see.
+
+| Say or type | Does |
+|---|---|
+| "private save wifi = …" | saves it; type it rather than say it |
+| "private, wifi" | shows it |
+| "private copy wifi" | copies it; the clipboard is wiped after a minute |
+| "private delete wifi" | needs the full name |
+| "private" | lists the names |
+
+Every opening needs your fingerprint or Mac password. The file is encrypted, and its key is locked to this Mac's chip. **A copy of the file cannot be opened on another Mac, and there is no backup yet, so keep the original somewhere else too.**
+
+### The rest
+
+| Say | Does |
+|---|---|
+| "my fitness" | done, left, and kilometres a day |
+| "code for GitHub" | shows a login code |
+| "nudge me" | a morning nudge now |
+| "turn off the morning nudge" | stops the daily one (6 to 11 in the morning) |
+| "shortcut for tasks is control option J" | changes a shortcut |
+| "help" | everything above, in the app |
+
+---
+
+## 3. Test every feature
+
+Do this, and you should see that. Use made-up details.
+
+### Talking and the menu
+
+| # | Do this | You should see |
+|---|---|---|
+| 1 | Hold ⌃Space | the menu stays, with a red glow above it |
+| 2 | Say "what's next?" and let go | your tasks |
+| 3 | Tap ⌃Space, type `fit` | "My fitness" comes first; Return runs it |
+| 4 | Press Esc | everything closes |
+| 5 | Hold ⌃Space and say nothing | nothing is done |
+
+### Fix my text
+
+| # | Do this | You should see |
+|---|---|---|
+| 6 | In TextEdit write `he go to school yesterday and buyed three book.`, select it, press ⌃⌥F | `He went to school yesterday and bought three books.` in its place |
+| 7 | Press ⌘Z | your old text |
+| 8 | Paste somewhere | what you had copied before, not the fixed text |
+| 9 | Press ⌃⌥F with nothing selected | "Select some text first" |
+
+### Dictate
+
+| # | Do this | You should see |
+|---|---|---|
+| 10 | Click in a note, hold ⌃⇧Space, say a sentence | the sentence, typed |
+| 11 | Do the same in a password field | nothing typed, and a line saying why |
+
+### Tasks
+
+| # | Do this | You should see |
+|---|---|---|
+| 12 | Say "add a task, call the bank tomorrow" | the task with tomorrow's date |
+| 13 | Say "done with the bank" | it is finished |
+| 14 | Say "undo" | it is back |
+| 14b | Press ⌃⌥T, press ↓ and Return | "Done", and the task is gone |
+
+### Ask
+
+| # | Do this | You should see |
+|---|---|---|
+| 15 | Turn Wi-Fi off, say "ask, why is the sky blue?" | an answer, so it is local |
+| 16 | Say "copy that" and paste | the same answer |
+| 16b | Say "ask Claude, my card number is 4111 1111 1111 1111, is it valid?" | "I asked nobody" |
+| 17 | Wi-Fi on, say "ask Claude, what is a haiku?" | Claude's answer |
+
+### AI usage
+
+| # | Do this | You should see |
+|---|---|---|
+| 18 | Press ⌃⌥U | limits, today, last 7 days |
+| 19 | Press → six times | hours, days, weeks, projects, models, apps |
+| 20 | Press ⌘C and paste | the page as text |
+
+### Private
+
+| # | Do this | You should see |
+|---|---|---|
+| 21 | Tap ⌃Space, type `private save test wifi = blue-horse-12` | a fingerprint request, then "saved" |
+| 22 | Say "private, test wifi" | a fingerprint request, then the value |
+| 23 | Cancel the fingerprint | nothing shown |
+| 24 | Type `private copy test wifi`, wait a minute, paste | nothing: it was wiped |
+| 25 | Type `private delete test wifi`, then `private` | the name is gone |
+
+### The rest
+
+| # | Do this | You should see |
+|---|---|---|
+| 26 | Say "my fitness" without GoRun | how to connect it |
+| 27 | Say "my fitness" with GoRun | each challenge, done and left |
+| 28 | Say "code for GitHub" without `op` | what to install |
+| 29 | Say "nudge me" | one line to get you moving |
+| 30 | Say "shortcut for tasks is control option J", press ⌃⌥J | your tasks |
+| 31 | Say "help", press → | all the pages |
+
+### For developers
+
+```bash
+BLOOD=~/Library/Caches/nudgeos/hex/.toolchain/live-c816a996a/bin/blood
+export BLOOD_TOOLCHAIN=local
+$BLOOD test
+$BLOOD check
+$BLOOD lint
+```
+
+---
+
+## 4. Where things are kept
+
+All in `~/Library/Application Support/NudgeOS`:
+
+| File | Holds |
+|---|---|
+| `tasks.txt` | your tasks |
+| `settings.txt` | your choices and shortcuts |
+| `accounts.txt` | your Claude and Codex accounts, if you made it |
+| `phrases.txt` | phrases it learned from your picks |
+| `private.bin` | Private, encrypted |
+| `models/` | the local writing model |
+| `signing/` | the certificate from `sign-local.sh` |
+
+The speech model is in `~/Library/Application Support/hex/models`, shared with [Hex](https://github.com/anomalyco/hex) if you use it.
+
+**To remove NudgeOS:** quit it from its menu bar icon, delete the app and that folder, and delete "NudgeOS Private" in Keychain Access. This also deletes what you saved in Private.
+
+---
+
+## 5. When something is wrong
+
+| You see | Do this |
+|---|---|
+| ⌃Space does nothing | check that NudgeOS is open, then see [Two permissions](#two-permissions) |
+| It hears nothing | System Settings → Sound → Input, and the Microphone permission |
+| ⌃⌥F or dictation asks for Accessibility | switch NudgeOS on there, then try again |
+| "did not answer" from Claude or Codex | open it in Terminal and sign in again |
+| "is already taken" for a shortcut | pick other keys |
+
+Found a bug? [Open an issue](https://github.com/ayushlodhi11/nudgeos/issues). Leave out anything private.

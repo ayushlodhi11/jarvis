@@ -1,0 +1,21 @@
+namespace nudgeos
+
+test "usage pages" {
+    assert short_number(950) == "950" && short_number(12345) == "12.3K" && short_number(7612246) == "7.6M" && short_number(1282711141) == "1.2B"
+    assert money(559) == "$5.59" && money(7) == "$0.07" && money(62230) == "$622.30"
+    let facts = "D\t2026-12-29\t1000\t100\nD\t2026-12-30\t2000000\t300\nH\t09:00\t10\t5\nP\tsmall\t1\t1\nP\tbig\t9\t900\nbroken\tline"
+    let pages = usage_pages(facts, "  x", "2026-12-30").split(PAGE)
+    assert pages.len() == 7
+    assert pages[0].contains("2.0M tokens      $3.00") && pages[0].contains("$4.00")
+    assert pages[4].split("big")[0].contains("small") == false
+    assert pages[6].contains("Nothing here yet.")
+}
+
+test "shortcuts" {
+    assert read_keys("control option J") == .Some(Keys { mods: 3, letter: "J" })
+    assert read_keys("⌃⇧K") == .Some(Keys { mods: 5, letter: "K" })
+    for bad in ["command c", "j", "control option", "control option banana", "shift shift a"] { assert read_keys(bad) == .None }
+    assert with_keys("press {fix} or {tasks}", "key fix\t5 K\n") == "press ⌃⇧K or ⌃⌥T"
+    assert understand("Shortcut for tasks is control option J.") == Ask.SetKeys("tasks", "control option J")
+    assert understand("change the fix shortcut to ctrl+shift+k") == Ask.SetKeys("fix", "ctrl+shift+k")
+}

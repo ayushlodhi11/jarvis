@@ -1,0 +1,19 @@
+/// NudgeOS: hold Control+Space, speak, see your words. Everything stays on this computer.
+/// No `.Net` here: the compiler refuses internet access in the app's own Blood code.
+Package {
+    name: "nudgeos"
+    entry: "nudgeos.main"
+    toolchain: "0.0.26"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {
+        symbols: ["nos_*"]
+        macos: Link {
+            c_sources: ["host/mac.m"]
+            include_dirs: ["vendor/transcribe/include"]
+            c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
+            libs: ["transcribe", "ggml", "ggml-cpu", "ggml-metal", "ggml-base", "c++", "m"]
+            ld_flags: ["-Lvendor/transcribe/lib"]
+            frameworks: ["AppKit", "AVFoundation", "Accelerate", "Carbon", "Foundation", "LocalAuthentication", "Metal", "MetalKit", "QuartzCore", "Security", "ServiceManagement"]
+        }
+    }
+}

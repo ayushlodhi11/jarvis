@@ -1,0 +1,122 @@
+/// Settings, the morning nudge, AI usage and login codes. Pure: text in, text out.
+namespace nudgeos
+
+/// "ask<TAB>claude", one setting per line. Empty when it was never set.
+pub fn setting(text: str, key: str) -> str {
+    for line in text.split("\n") {
+        let part = line.split("\t")
+        if part.len() == 2 && part[0] == key { return part[1].clone() }
+    }
+    ""
+}
+
+pub fn with_setting(text: str, key: str, value: str) -> str {
+    let out = ""
+    for line in text.split("\n") {
+        let part = line.split("\t")
+        if part.len() == 2 && part[0] != key { out.push("${line}\n") }
+    }
+    out.push("${key}\t${value}\n")
+    out
+}
+
+pub const ANSWER_RULES: str = "Answer the question in plain words, at most four short sentences. No headings, no lists, no symbols for bold. If you are not sure, or it needs today's news, say so."
+
+pub fn who_name(who: str) -> str {
+    if who == "claude" { return "Claude (online)" }
+    if who == "codex" { return "Codex (online)" }
+    "Your Mac"
+}
+
+// ---- morning nudge
+
+priv const NUDGES: [str; 12] = [
+    "Your body called. It would like to be used today.",
+    "Three slow breaths before the first message. The internet will still be there, sadly.",
+    "Stand up. Stretch. Pretend it was your idea.",
+    "Sit still for five minutes. Technically you are already good at sitting.",
+    "A ten minute walk beats a ten minute scroll. Every time.",
+    "Your chair will not miss you. Take a lap.",
+    "Close your eyes and breathe for two minutes. This one counts as work.",
+    "Water, then window, then work. In that order.",
+    "Ten squats. Nobody is watching. Probably.",
+    "Your brain has forty tabs open. Breathe and close a few.",
+    "Move first, think second. It is easier in that order.",
+    "Be a plant for five minutes: sunlight, water, no meetings.",
+]
+
+pub fn nudge_line(day: i64) -> str { NUDGES[(if day < 0 { 0 } else { day % 12 }).to_u64()].clone() }
+
+/// Once a day, between 6 and 11 in the morning, and only while the person is there.
+pub fn nudge_due(settings: str, today: i64, hour: u64, there: bool) -> bool {
+    there && hour >= 6 && hour < 11 && setting(settings, "nudge") != "off" && setting(settings, "nudged") != "${today}"
+}
+
+// ---- AI usage
+
+/// Claude prints lines like "Current week (all models): 93% used · day 7 of 7 · resets Dec 31 at 9:30am (Zone)".
+pub fn claude_usage(raw: str) -> str {
+    let out = ""
+    for line in raw.split("\n") {
+        if !line.starts_with("Current ") || !line.contains("% used") { continue }
+        if out.len() > 0 { out.push("\n") }
+        let part = line.replace("Current ", "").split(" · ")
+        out.push("  ${part[0]}")
+        let last = part[part.len() - 1]
+        if part.len() > 1 { out.push(", ${last.split(" (")[0]}") }
+    }
+    if out.len() == 0 { "  no numbers right now" } else { out }
+}
+
+priv fn number_after(s: str, key: str) -> str {
+    let cut = s.split(key)
+    if cut.len() < 2 { return "" }
+    let out = ""
+    for i in 0..cut[1].len() {
+        let b = cut[1].byte(i)
+        if b == 32 && out.len() == 0 { continue }
+        if b < 48 || b > 57 { return out }
+        out.push_byte(b)
+    }
+    out
+}
+
+/// Codex keeps its last limits in its own session files: one line with "primary" and "secondary".
+pub fn codex_usage(raw: str) -> str {
+    let half = raw.split("\"secondary\"")
+    let five = number_after(half[0], "\"used_percent\":")
+    if five.len() == 0 || half.len() < 2 { return "  no numbers yet" }
+    let week = number_after(half[1], "\"used_percent\":")
+    let stamp = raw.split("\"timestamp\":\"")
+    let day = if stamp.len() > 1 && stamp[1].len() > 10 { stamp[1][0..10].clone() } else { "unknown day" }
+    "  5 hours: ${five}% used, week: ${week}% used\n  (last seen ${day})"
+}
+
+/// Accounts are lines in accounts.txt: "claude<TAB>Work<TAB>/Users/me/.claude-work". Without the file, the two usual ones.
+pub fn accounts(text: str) -> Vec<[str; 3]> {
+    let out: Vec<[str; 3]> = Vec.new()
+    for line in text.split("\n") {
+        let p = line.split("\t")
+        if p.len() == 3 && (p[0] == "claude" || p[0] == "codex") { out.push([p[0].clone(), p[1].clone(), p[2].clone()]) }
+    }
+    if out.len() == 0 {
+        out.push(["claude", "Claude", ""])
+        out.push(["codex", "Codex", ""])
+    }
+    out
+}
+
+// ---- login codes
+
+/// Six to eight digits and nothing else: anything the password app says instead is not a code.
+pub fn login_code(raw: str) -> Option<str> {
+    let c: str = raw.trim()
+    if c.len() < 6 || c.len() > 8 { return .None }
+    for i in 0..c.len() { if c.byte(i) < 48 || c.byte(i) > 57 { return .None } }
+    .Some(c)
+}
+
+// ---- help
+
+/// Pages, split like the usage pages. {fix} and the like become the real shortcuts.
+pub const HELP: str = "Start\u{1f}THREE THINGS TO KNOW\n\n  Talk       hold {talk}, say it, let go\n  Menu       tap {talk}, type to search, Enter\n  Dictate    hold {dictate}, and your words are typed\n\n  Esc closes. In pages like this, ← → turn them.\n\nSHORTCUTS\n\n  {fix}   fix the selected text\n  {tasks}   my tasks\n  {new task}   new task\n  {ask}   ask an AI\n  {usage}   AI usage\n\nIf I do not understand, tap {talk} and pick what you meant.\nI remember it.\u{1e}Text\u{1f}FIX MY TEXT\n\n  Select text in any app and press {fix}.\n  The fixed text takes its place. ⌘Z undoes it.\n  It is done on this Mac. Nothing goes online.\n\nDICTATE\n\n  Hold {dictate}, talk, let go.\n  I never type into password fields and never press Enter.\u{1e}Tasks\u{1f}TASKS\n\n  \"add a task, call the bank tomorrow\"\n  \"what's next?\"\n  \"done with the bank\"\n  \"undo\"\n\nMORNING NUDGE\n\n  One line between 6 and 11, once a day.\n  \"nudge me\"      \"turn off the morning nudge\"\u{1e}Ask\u{1f}ASK\n\n  \"ask, why is the sky blue?\"     answered on this Mac\n  \"ask Claude...\"  \"ask Codex...\"  answered online\n  \"answer with Claude\"            changes who answers \"ask\"\n  \"copy that\"                     copies the answer\n\n  Online AIs get your question and nothing else.\n\nAI USAGE\n\n  {usage} or \"my usage\": limits, hours, days, weeks,\n  projects, models and apps. Counted on this Mac.\u{1e}Private\u{1f}PRIVATE\n\n  \"private save wifi = ...\"   typing is safer than saying it\n  \"private, wifi\"             shows it\n  \"private copy wifi\"         copies it, wiped after a minute\n  \"private delete wifi\"       needs the full name\n  \"private\"                   lists the names\n\n  Opens with your finger or Mac password, every time.\n  Never goes to an AI.\n\nLOGIN CODES\n\n  \"code for GitHub\"   from 1Password\u{1e}Fitness\u{1f}MY FITNESS\n\n  \"my fitness\"       what is done and what is left\n  \"set up fitness\"   how to connect GoRun and Strava\u{1e}Change\u{1f}CHANGE A SHORTCUT\n\n  \"shortcut for tasks is control option J\"\n\n  Names: talk, dictate, fix, tasks, new task, ask, usage.\n  Use two or more of control, option, shift, command, and a letter or Space."

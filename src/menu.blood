@@ -1,0 +1,88 @@
+/// The menu as a search box: what each row says and does. Pure, so every row can be tested.
+namespace nudgeos
+
+/// `run` is a sentence the app understands. One that ends in a space only fills the typing line.
+/// "?" shows how to dictate, "=ask " asks the rest, "=done 3" finishes that task.
+@derive(Eq)
+pub struct MenuRow { name: str, hint: str = "", run: str }
+
+priv const FEATURES: [[str; 4]; 12] = [
+    ["Fix my text", "select it, press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
+    ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
+    ["My tasks", "{tasks}   \"what's next?\"", "what's next", "todo to-do list next"],
+    ["Add a task", "{new task}   \"add a task, call the bank tomorrow\"", "add a task ", "new todo remind reminder"],
+    ["Finish a task", "\"done with the bank\"", "done with ", "tick complete"],
+    ["Ask an AI", "{ask}   \"ask, what is...\"  \"ask Claude...\"", "ask ", "question chat claude codex search"],
+    ["AI usage", "{usage}   \"my usage\"", "my usage", "tokens cost limits claude codex"],
+    ["My fitness", "\"my fitness\"", "my fitness", "run running strava gorun challenge km"],
+    ["Private: IDs and secrets", "\"private, passport number\"", "private ", "password kyc wifi card vault"],
+    ["Login codes", "\"code for GitHub\"", "code for ", "otp totp 2fa"],
+    ["Morning nudge", "\"turn off the morning nudge\"", "morning nudge", "move meditate health"],
+    ["Help", "\"what can you do?\"", "help", "shortcuts guide keys settings"],
+]
+
+/// Every typed word must begin a word of the row's name or of its other names.
+priv fn fits(i: u64, typed: str) -> bool {
+    let known = std.text.ascii_lower_str("${FEATURES[i][0]} ${FEATURES[i][3]}").split(" ")
+    let any = false
+    for w in std.text.ascii_lower_str(bare(typed)).split(" ") {
+        if w.len() == 0 { continue }
+        any = true
+        let hit = false
+        for k in known { if k.starts_with(w) { hit = true } }
+        if !hit { return false }
+    }
+    any
+}
+
+pub fn is_question(said: str) -> bool {
+    if said.trim().ends_with("?") { return true }
+    let first = norm(said).split(" ")[0].clone()
+    for w in ["what", "what's", "whats", "who", "who's", "how", "how's", "why", "when", "where", "which", "is", "are", "am", "can", "do", "does", "did", "should", "will", "would", "could", "explain", "tell", "translate", "write", "give", "summarize", "define", "compare"] { if first == w { return true } }
+    false
+}
+
+/// Says who gets a question, and that it leaves this Mac.
+pub fn ask_line(who: str, q: str) -> str {
+    if who == "claude" || who == "codex" { "Ask ${who_name(who)}: ${q}" } else { "Ask your Mac: ${q}" }
+}
+
+priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
+    match ask {
+        .Add(t) => if t.len() > 0 { "Add a task: ${task_line(new_task(t, today), today)}" } else { "" }
+        .Done(t) => if t.len() > 0 { "Finish: ${t}" } else { "" }
+        .Question(who, q) => ask_line(if who.len() > 0 { who } else { usual.clone() }, q)
+        .Code(site) => "Login code for ${site}"
+        .Undo => "Undo the last change to my tasks"
+        .CopyLast => "Copy the last answer"
+        .SetKeys(name, keys) => "Shortcut for ${name}: ${keys}"
+        .Private(rest) => if rest.len() > 0 { "Private" } else { "" }
+        _ => ""
+    }
+}
+
+/// The rows for what is typed so far. `ask` is what the words mean, a remembered phrase included, and `usual` who
+/// answers a plain question.
+pub fn menu_rows(typed: str, ask: Ask, usual: str, today: i64) -> Vec<MenuRow> {
+    let out: Vec<MenuRow> = Vec.new()
+    let t: str = typed.trim()
+    let does = what_it_does(ask, usual, today)
+    if does.len() > 0 { out.push(MenuRow { name: does.clone(), hint: "↩", run: typed.clone() }) }
+    for i in 0..FEATURES.len() {
+        if t.len() == 0 || fits(i, t) { out.push(MenuRow { name: FEATURES[i][0].clone(), hint: FEATURES[i][1].clone(), run: FEATURES[i][2].clone() }) }
+    }
+    if t.len() == 0 || does.len() > 0 { return out }
+    if ask != Ask.Words && out.len() == 0 { out.push(MenuRow { name: t.clone(), hint: "↩", run: typed.clone() }) }
+    if ask != Ask.Words || care(t) == Care.Nobody { return out }
+    let task = MenuRow { name: "Add a task: ${task_line(new_task(t, today), today)}", run: "add a task ${t}" }
+    let q = MenuRow { name: ask_line(usual, t), run: "=ask ${t}" }
+    if new_task(t, today).due != NO_DAY && !is_question(t) {
+        out.push(task)
+        out.push(q)
+    } else {
+        out.push(q)
+        out.push(task)
+    }
+    out
+}
+

@@ -1,0 +1,1217 @@
+namespace nudgeos
+
+/// The thin Mac layer in `host/mac.m`: keys, microphone, panel and speech engine. No decisions in there.
+extern service Mac {
+    fn start() -> u64 = "nos_start"
+    fn next_event(wait_ms: u64) -> u64 = "nos_next_event"
+    fn now_ms() -> u64 = "nos_now_ms"
+    fn load_engine(path: [u8]) = "nos_load_engine"
+    fn mic_start() -> u64 = "nos_mic_start"
+    fn mic_stop(keep: u64) = "nos_mic_stop"
+    fn play_file(path: [u8]) -> u64 = "nos_play_file"
+    fn text(mut out: [u8]) -> u64 = "nos_text"
+    fn show(text: [u8], live: u64) = "nos_show"
+    fn hide() = "nos_hide"
+    fn shown(mut out: [u8]) -> u64 = "nos_shown"
+    fn snapshot(path: [u8]) -> u64 = "nos_snapshot"
+    fn stop() = "nos_stop"
+    /// Asks the local model; its reply arrives as an event, then through `answer`.
+    fn think(model: [u8], rules: [u8], text: [u8]) = "nos_think"
+    fn answer(mut out: [u8]) -> u64 = "nos_answer"
+    /// Shuts the model down to give its memory back.
+    fn rest() = "nos_rest"
+    /// 0 when there is copied text, 1 when there is none, 2 when it is marked secret.
+    fn copied(mut out: [u8], mut size: u64) -> u64 = "nos_copied"
+    fn copy(text: [u8]) = "nos_copy"
+    /// Types where the cursor is. 0 done, 1 not allowed yet, 2 a password field, 3 another app came forward.
+    fn type_words(text: [u8]) -> u64 = "nos_type"
+    /// Runs one named program in an empty folder: arguments split by \\x1e, `input` on its standard input, `folder`
+    /// is another account's settings folder or empty. Its output arrives as an answer. 1 when it is not installed.
+    fn tool(name: [u8], args: [u8], input: [u8], folder: [u8]) -> u64 = "nos_tool"
+    /// The last line with limits in Codex's own session files.
+    fn codex_limits(folder: [u8], mut out: [u8]) -> u64 = "nos_codex_limits"
+    /// Copies something private: clipboard managers are told to skip it, and it is wiped after a minute.
+    fn copy_secret(text: [u8]) = "nos_copy_secret"
+    /// Asks for the finger (or the Mac password). The result arrives like an answer.
+    fn private_ask(reason: [u8]) = "nos_private_ask"
+    /// Only right after a yes, and once: 0 opened, 1 not allowed, 2 the file is damaged or the key is gone.
+    fn private_open(mut out: [u8], mut size: u64) -> u64 = "nos_private_open"
+    /// Only between open and close. 0 when saved.
+    fn private_save(text: [u8]) -> u64 = "nos_private_save"
+    fn private_close() = "nos_private_close"
+    /// Like `show`, but hidden from screenshots and screen sharing.
+    fn show_private(text: [u8]) = "nos_show_private"
+    /// Counts every coding AI's use with ccusage, cut off from the internet. Arrives as an answer. `folders` are
+    /// other Claude accounts, split by commas, or empty.
+    fn usage_facts(folders: [u8]) = "nos_usage_facts"
+    /// Pages split by \x1e, each a title, \x1f and text. The arrow keys turn them.
+    fn pages(text: [u8]) = "nos_pages"
+    /// Gives shortcut number `i` its keys. 1 when another app has them.
+    fn hotkey(i: u64, mods: u64, letter: [u8]) -> u64 = "nos_hotkey"
+    /// New rows under the same typing line, and what is typed now.
+    fn rows(rows: [u8]) = "nos_rows"
+    fn typed(mut out: [u8]) -> u64 = "nos_typed"
+    fn hour() -> u64 = "nos_hour"
+    /// 1 when the screen is unlocked and somebody used the Mac in the last minute.
+    fn there() -> u64 = "nos_there"
+    /// Remembers which app is in front, as the talking starts.
+    fn mark_app() = "nos_mark_app"
+    /// Opens the menu: a title, rows split by \x1e with parts split by \x1f, and the typed line's start.
+    /// `take` 1 also takes the keyboard; 0 only shows it, while listening.
+    fn menu(head: [u8], rows: [u8], field: [u8], take: u64) = "nos_menu"
+    /// The small capsule above the box: 0 off, 1 listening, 2 working out the words.
+    fn sign(state: u64) = "nos_sign"
+    /// The text selected in the app in front. 0 got it, 1 Accessibility is off, 2 a password field, 3 nothing selected.
+    fn selection(mut out: [u8], mut size: u64) -> u64 = "nos_selection"
+    /// Puts text in place of that same selection. 0 done, else as above; 3 means the selection or the app changed.
+    fn replace(text: [u8]) -> u64 = "nos_replace"
+    /// The row picked, counted from 1, or 0 and the typed words.
+    fn chosen(mut out: [u8], mut row: u64) -> u64 = "nos_chosen"
+    /// 0 when read, and for a file that is not there yet. 1 when it cannot be read.
+    fn read_file(path: [u8], mut out: [u8], mut size: u64) -> u64 = "nos_read_file"
+    /// All or nothing: a crash never leaves half a file.
+    fn write_file(path: [u8], text: [u8]) -> u64 = "nos_write_file"
+    /// Days since 1 January 1970, on this Mac's clock.
+    fn today() -> i64 = "nos_today"
+    /// Picks a menu row, as a click would. For `--say` runs.
+    fn test_pick(row: u64, text: [u8]) = "nos_test_pick"
+    fn test_copied(text: [u8]) = "nos_test_copied"
+}
+
+priv const MODEL: str = "/Library/Application Support/hex/models/parakeet-unified-en-0.6b-Q8_0.gguf"
+
+priv fn say(s: str, live: bool) needs { Mac } {
+    let b = std.bytes.of_str(s)
+    Mac.show(b.view_of(), if live { 1 } else { 0 })
+}
+
+priv const BUF: u64 = 16384
+
+priv fn to_text(buf: Vec<u8>, n: u64) -> str {
+    let end = if n < BUF { n } else { BUF }
+    std.text.from_utf8_slice(buf.view_of()[0..end]) catch { std.Malformed { .. } => "That text could not be read." }
+}
+
+priv fn heard() -> str needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n = Mac.text(mut buf.items.slice_mut(0, BUF))
+    to_text(buf, n)
+}
+
+priv fn heard_on_screen() -> str needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n = Mac.shown(mut buf.items.slice_mut(0, BUF))
+    to_text(buf, n)
+}
+
+/// The model rests after this long without work.
+priv const REST_MS: u64 = 600000
+
+@derive(Copy, Eq)
+priv enum Job { Fix, Guess, Answer, Usage, Code, Private, Fitness, Count }
+
+priv struct App {
+    s: Session = Session {}
+    model: str = ""
+    /// The folder with the two files the person owns: tasks and remembered phrases.
+    home: str = ""
+    job: Job = Job.Fix
+    asked: str = ""
+    worked_ms: u64 = 0
+    /// The last words no phrase matched, kept only while they are on screen, so a tap can teach them.
+    said: str = ""
+    /// What the model thinks they meant.
+    guess: Ask = Ask.Words
+    /// The tasks file before and after the last change, for "undo".
+    before: str = ""
+    after: str = ""
+    /// They said "remind me", and there is no alarm yet: the box must say so.
+    remind: bool = false
+    /// Who is answering, and the last answer, for "copy that".
+    who: str = "mac"
+    last: str = ""
+    /// Accounts still to be asked for their usage, and what is known so far.
+    left: Vec<[str; 3]> = Vec.new()
+    /// What the menu shows now, and the typing it was made for.
+    rows: Vec<MenuRow> = Vec.new()
+    typed: str = ""
+    /// They pressed a key to send this one question.
+    sure: bool = false
+    report: str = ""
+    facts: str = ""
+    nudge_checked_ms: u64 = 0
+    /// What to do once the finger opened the lock. Emptied right after.
+    /// The answer goes back where the text was selected.
+    in_place: bool = false
+    wish: PrivateAsk = PrivateAsk { verb: PrivateVerb.List }
+}
+
+// ---- files
+
+priv fn path_of(a: App, name: str) -> str { "${a.home}/${name}" }
+
+priv const FILE_MAX: u64 = 1048576
+
+/// None when the file is there but cannot be read, so it is never written over.
+priv fn load(path: str) -> Option<str> needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(FILE_MAX, 0u8)
+    let p = std.bytes.of_str(path)
+    let n: u64 = 0
+    if Mac.read_file(p.view_of(), mut buf.items.slice_mut(0, FILE_MAX), mut n) != 0 { return .None }
+    let text = std.text.from_utf8_slice(buf.view_of()[0..n]) catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}
+
+priv fn save(path: str, text: str) -> bool needs { Mac } {
+    let p = std.bytes.of_str(path)
+    let t = std.bytes.of_str(text)
+    Mac.write_file(p.view_of(), t.view_of()) == 0
+}
+
+priv const NO_TASKS: str = "I could not read your task list, so I changed nothing."
+
+priv fn tasks_now(a: App) -> Option<Vec<Task>> needs { Mac } {
+    match load(path_of(a, "tasks.txt")) {
+        .Some(text) => read_tasks(text)
+        .None => .None
+    }
+}
+
+priv fn save_tasks(mut a: App, tasks: Vec<Task>, news: str) needs { Mac } {
+    let path = path_of(a, "tasks.txt")
+    let old = load(path) ?? ""
+    let new = write_tasks(tasks)
+    if !save(path, new) {
+        say("I could not save that. Nothing changed.", false)
+        return
+    }
+    a.before = old
+    a.after = new
+    say("${news}\nWrong? Say \"undo\".", false)
+}
+
+// ---- what each feature does
+
+priv fn show_tasks(a: App) needs { Mac } {
+    match tasks_now(a) {
+        .Some(tasks) => say(list_text(tasks, Mac.today()), false)
+        .None => say(NO_TASKS, false)
+    }
+}
+
+priv fn add_task(mut a: App, words: str) needs { Mac } {
+    if words.len() == 0 {
+        open_menu(mut a, "add a task ")
+        return
+    }
+    if words.len() > MAX_TITLE_BYTES {
+        say("That is too long for one task.", false)
+        return
+    }
+    match tasks_now(a) {
+        .Some(tasks) => {
+            let list = tasks
+            let t = new_task(words, Mac.today())
+            let news = "Added: ${task_line(t, Mac.today())}"
+            if t.due == NO_DAY && !a.remind { news.push("\nNo date.") }
+            if a.remind { news.push("\nI can't ring you yet, so it only waits in your list.") }
+            list.push(t)
+            save_tasks(mut a, list, news)
+        }
+        .None => say(NO_TASKS, false)
+    }
+}
+
+priv fn finish_task(mut a: App, words: str) needs { Mac } {
+    match tasks_now(a) {
+        .Some(tasks) => {
+            let list = tasks
+            match find_task(list, words) {
+                .Some(i) => {
+                    list[i].done = true
+                    save_tasks(mut a, list, "Done: ${list[i].title}")
+                }
+                .None => say("Which one? Say \"done\" and its number.\n${list_text(list, Mac.today())}", false)
+            }
+        }
+        .None => say(NO_TASKS, false)
+    }
+}
+
+/// The task a row showed, unless the file changed since.
+priv fn finish_at(mut a: App, i: u64, title: str) needs { Mac } {
+    let list = tasks_now(a) ?? Vec.new()
+    if i >= list.len() || list[i].done || list[i].title != title {
+        say("Your list changed meanwhile, so I finished nothing.", false)
+        return
+    }
+    list[i].done = true
+    save_tasks(mut a, list, "Done: ${title}")
+}
+
+priv fn undo(mut a: App) needs { Mac } {
+    let path = path_of(a, "tasks.txt")
+    let now = load(path) ?? ""
+    if a.after.len() == 0 || now != a.after {
+        say("There is nothing to undo.", false)
+        return
+    }
+    if !save(path, a.before) {
+        say("I could not undo that.", false)
+        return
+    }
+    a.after = ""
+    say("Undone.", false)
+}
+
+priv fn start_work(mut a: App, job: Job, rules: str, talk: str) needs { Mac } {
+    a.job = job
+    a.worked_ms = Mac.now_ms()
+    work_started(mut a.s, a.worked_ms)
+    let m = std.bytes.of_str(a.model)
+    let r = std.bytes.of_str(rules)
+    let t = std.bytes.of_str(talk)
+    Mac.think(m.view_of(), r.view_of(), t.view_of())
+}
+
+// ---- asking an AI, usage, codes, nudge
+
+priv fn settings(a: App) -> str needs { Mac } { load(path_of(a, "settings.txt")) ?? "" }
+
+priv fn set(a: App, key: str, value: str) -> bool needs { Mac } {
+    match load(path_of(a, "settings.txt")) {
+        .Some(old) => save(path_of(a, "settings.txt"), with_setting(old, key, value))
+        .None => false
+    }
+}
+
+priv fn run_tool(mut a: App, job: Job, name: str, args: Vec<str>, input: str, folder: str) -> bool needs { Mac } {
+    let all = ""
+    for i in 0..args.len() {
+        if i > 0 { all.push(SPLIT) }
+        all.push(args[i])
+    }
+    let n = std.bytes.of_str(name)
+    let g = std.bytes.of_str(all)
+    let t = std.bytes.of_str(input)
+    let f = std.bytes.of_str(folder)
+    if Mac.tool(n.view_of(), g.view_of(), t.view_of(), f.view_of()) != 0 { return false }
+    a.job = job
+    work_started(mut a.s, Mac.now_ms())
+    true
+}
+
+/// Online AIs get the question and nothing else: no tools, no files, no settings, no saved chat.
+priv fn question(mut a: App, asked_who: str, q: str) needs { Mac } {
+    let who = if asked_who.len() > 0 { asked_who.clone() } else { setting(settings(a), "ask") }
+    if who != "claude" && who != "codex" { who = "mac" }
+    let allowed = care(q)
+    if allowed == Care.AskFirst && who != "mac" && !a.sure {
+        // Talking is not enough here: only a key press or a click sends it.
+        a.rows = [MenuRow { name: ask_line("mac", q), hint: "stays here", run: "=mac ${q}" }, MenuRow { name: ask_line(who, q), run: "=send ${who} ${q}" }]
+        a.typed = ""
+        put_menu(a, "This may hold something private. Who should see it?", "", 1)
+        menu_opened(mut a.s, Mac.now_ms())
+        return
+    }
+    if allowed == Care.Nobody {
+        say("That has something private in it, so I asked nobody.\nLeave the private part out and ask again.", false)
+        return
+    }
+    a.who = who.clone()
+    if q.len() > MAX_FIX_BYTES {
+        say("That question is too long for me.", false)
+        return
+    }
+    say("${who_name(who)} is thinking…", false)
+    if who == "mac" {
+        start_work(mut a, Job.Answer, ANSWER_RULES, q.replace(SPLIT, " "))
+        return
+    }
+    let args: Vec<str> = if who == "claude" {
+        ["-p", "--model", "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", ANSWER_RULES]
+    } else {
+        ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--color", "never", "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "multi_agent", "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation", "-"]
+    }
+    let text = if who == "claude" { q.clone() } else { "${ANSWER_RULES}\n\nQuestion: ${q}" }
+    if !run_tool(mut a, Job.Answer, who, args, text, "") { say("${who_name(who)} is not installed on this Mac.", false) }
+}
+
+/// Limits come from the AI itself and take a few seconds; everything else is already there to look at.
+priv fn next_account(mut a: App) needs { Mac } {
+    while a.left.len() > 0 {
+        let acc = a.left[0].clone()
+        let _ = a.left.try_remove(0)
+        a.report.push("${if a.report.len() > 0 { "\n" } else { "" }}${acc[1]}\n")
+        if acc[0] == "codex" {
+            let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+            let f = std.bytes.of_str(acc[2])
+            let n = Mac.codex_limits(f.view_of(), mut buf.items.slice_mut(0, BUF))
+            a.report.push(codex_usage(to_text(buf, n)))
+            continue
+        }
+        show_pages(usage_pages(a.facts, "${a.report}  checking…", iso_day(Mac.today())))
+        if run_tool(mut a, Job.Usage, "claude", ["-p", "/usage", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"], "", acc[2]) { return }
+        a.report.push("  not installed on this Mac")
+    }
+    show_pages(usage_pages(a.facts, a.report, iso_day(Mac.today())))
+    stay_open(mut a)
+}
+
+priv fn show_pages(text: str) needs { Mac } {
+    let b = std.bytes.of_str(text)
+    Mac.pages(b.view_of())
+}
+
+/// Pages are read at one's own speed; Esc closes them.
+priv fn stay_open(mut a: App) needs { Mac } {
+    a.s.phase = Phase.Showing
+    a.s.since_ms = Mac.now_ms()
+    a.s.show_ms = 600000
+}
+
+priv fn set_keys(mut a: App, name: str, said: str) needs { Mac } {
+    match key_named(name) {
+        .Some(i) => match read_keys(said) {
+            .Some(k) => {
+                let old = keys_of(settings(a), i)
+                for j in 0..KEYS.len() {
+                    if j != i && key_text(keys_of(settings(a), j)) == key_text(k) {
+                        say("${key_text(k)} already does: ${KEYS[j][1]}. Pick other keys.", false)
+                        return
+                    }
+                }
+                let l = std.bytes.of_str(k.letter)
+                if Mac.hotkey(i, k.mods.to_u64(), l.view_of()) != 0 {
+                    let o = std.bytes.of_str(old.letter)
+                    let _ = Mac.hotkey(i, old.mods.to_u64(), o.view_of())
+                    say("${key_text(k)} is already taken. I kept ${key_text(old)}.", false)
+                    return
+                }
+                say(if set(a, "key ${KEYS[i][0]}", "${k.mods} ${k.letter}") { "${key_text(k)} now does: ${KEYS[i][1]}." } else { "It works until I restart. I could not save it." }, false)
+            }
+            .None => say("Say two or more of control, option, shift and command, and one letter.\nFor example: shortcut for tasks is control option J", false)
+        }
+        .None => say("I have shortcuts for talk, dictate, fix, tasks, new task, ask and usage.", false)
+    }
+}
+
+
+priv fn login(mut a: App, site: str) needs { Mac } {
+    say("Asking your password app…", false)
+    if run_tool(mut a, Job.Code, "op", ["item", "get", "--otp", "--", site.replace(SPLIT, " ")], "", "") { return }
+    say("I read login codes from 1Password and never keep them.\nInstall its command line tool (op) first.", false)
+}
+
+priv fn private_wish(mut a: App, rest: str) needs { Mac } {
+    let w = private_ask(rest)
+    if w.verb == PrivateVerb.Save && (w.name.len() == 0 || w.value.len() == 0) {
+        open_menu(mut a, "private save ${if w.name.len() > 0 { w.name.clone() } else { "name" }} = ")
+        return
+    }
+    if w.verb == PrivateVerb.Unclear {
+        say("I opened nothing. To save, start with \"private save\":\nprivate save name = value", false)
+        return
+    }
+    if w.name.len() > 200 || w.value.len() > 4000 {
+        say("That is too long for Private.", false)
+        return
+    }
+    let why = match w.verb {
+        // Fixed words: nothing said or typed ever reaches the finger prompt, which belongs to macOS.
+        .List => "open Private"
+        .Show => "show something from Private"
+        .Copy => "copy something from Private"
+        .Save => "save something in Private"
+        .Delete => "delete something from Private for good"
+        .Unclear => ""
+    }
+    a.wish = w
+    a.job = Job.Private
+    say("Touch ID…", false)
+    work_started(mut a.s, Mac.now_ms())
+    let b = std.bytes.of_str(why)
+    Mac.private_ask(b.view_of())
+}
+
+/// The finger said yes. Everything opens, is used and is closed again in here.
+priv fn private_do(mut a: App) needs { Mac } {
+    let w = a.wish.clone()
+    a.wish = PrivateAsk { verb: PrivateVerb.List }
+    let buf: Vec<u8> = Vec.filled(FILE_MAX, 0u8)
+    let n: u64 = 0
+    let r = Mac.private_open(mut buf.items.slice_mut(0, FILE_MAX), mut n)
+    if r != 0 {
+        say(if r == 1 { "Private stayed locked." } else { "Private could not be opened: the file is damaged or its key is gone. I changed nothing." }, false)
+        return
+    }
+    let text = std.text.from_utf8_slice(buf.view_of()[0..n]) catch { std.Malformed { .. } => "broken" }
+    match read_secrets(text) {
+        .Some(all) => {
+            let list = all
+            private_step(mut a, w, mut list)
+        }
+        .None => say("Private could not be read. I changed nothing.", false)
+    }
+    Mac.private_close()
+}
+
+priv fn private_step(mut a: App, w: PrivateAsk, mut list: Vec<Secret>) needs { Mac } {
+    if w.verb == PrivateVerb.List {
+        let b = std.bytes.of_str(secret_names(list))
+        Mac.show_private(b.view_of())
+        return
+    }
+    let found = if w.verb == PrivateVerb.Delete { exact_secret(list, w.name) } else { find_secret(list, w.name) }
+    if w.verb == PrivateVerb.Save {
+        let same = false
+        for i in 0..list.len() {
+            if squash(list[i].name) == squash(w.name) {
+                list[i].value = w.value.clone()
+                same = true
+            }
+        }
+        if !same { list.push(Secret { name: w.name.clone(), value: w.value.clone() }) }
+        let t = std.bytes.of_str(write_secrets(list))
+        let ok = Mac.private_save(t.view_of()) == 0
+        say(if !ok { "I could not save that. Nothing changed." } else if same { "Changed in Private: ${w.name}" } else { "Saved in Private: ${w.name}" }, false)
+        return
+    }
+    match found {
+        .None => {
+            let b = std.bytes.of_str("${if w.verb == PrivateVerb.Delete { "To delete, I need the full name." } else { "I found no single thing with that name." }}\n\n${secret_names(list)}")
+            Mac.show_private(b.view_of())
+        }
+        .Some(i) => {
+            if w.verb == PrivateVerb.Delete {
+                let gone = list[i].name.clone()
+                let _ = list.try_remove(i)
+                let t = std.bytes.of_str(write_secrets(list))
+                say(if Mac.private_save(t.view_of()) == 0 { "Deleted from Private: ${gone}" } else { "I could not delete that. Nothing changed." }, false)
+                return
+            }
+            if w.verb == PrivateVerb.Copy {
+                let c = std.bytes.of_str(list[i].value)
+                Mac.copy_secret(c.view_of())
+                say("Copied: ${list[i].name}\nIt is wiped from the clipboard in a minute.", false)
+                return
+            }
+            let b = std.bytes.of_str("${list[i].name}\n\n${list[i].value}")
+            Mac.show_private(b.view_of())
+            time_to_read(mut a.s, 170)
+        }
+    }
+}
+
+/// Claude only fetches, with tools that can only read. The numbers are counted in fitness.blood.
+priv fn fitness(mut a: App) needs { Mac } {
+    say("Reading GoRun and Strava…", false)
+    let args: Vec<str> = ["-p", "--model", "haiku", "--tools", "", "--allowedTools", "mcp__gorun__list_my_memberships,mcp__gorun__get_challenge,mcp__claude_ai_Strava__list_activities", "--permission-mode", "dontAsk", "--mcp-config", "{\"mcpServers\":{\"gorun\":{\"type\":\"http\",\"url\":\"https://go-run.pages.dev/mcp\",\"oauth\":{\"scopes\":\"challenges:read membership:read\"}}}}", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--verbose", "--output-format", "stream-json"]
+    if !run_tool(mut a, Job.Fitness, "claude", args, fitness_question(iso_day(Mac.today())), "") { say("My fitness reads GoRun and Strava through Claude Code, which is not installed on this Mac.", false) }
+}
+
+priv fn show_nudge(mut a: App) needs { Mac } {
+    let text = nudge_line(Mac.today())
+    let tasks = tasks_now(a) ?? Vec.new()
+    let order = open_order(tasks)
+    if order.len() > 0 { text.push("\n\nThen: ${task_line(tasks[order[0]], Mac.today())}") }
+    if setting(settings(a), "fitness") == "on" { text.push("\n\nSay \"my fitness\" to see what is left today.") }
+    say(text, false)
+    time_to_read(mut a.s, 200)
+}
+
+priv fn maybe_nudge(mut a: App) needs { Mac } {
+    let now = Mac.now_ms()
+    if a.s.phase != Phase.Idle || now < a.nudge_checked_ms + 60000 { return }
+    a.nudge_checked_ms = now
+    if !nudge_due(settings(a), Mac.today(), Mac.hour(), Mac.there() == 1) { return }
+    // Marked first: if that cannot be saved, stay quiet rather than nudge every minute.
+    if set(a, "nudged", "${Mac.today()}") && may_interrupt(mut a.s, now) { show_nudge(mut a) }
+}
+
+/// The selected text if there is some, else what was copied. `from_keys` was the shortcut: then only a selection counts.
+priv fn fix_here(mut a: App, from_keys: bool) needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n: u64 = 0
+    Mac.hide()
+    let r = Mac.selection(mut buf.items.slice_mut(0, BUF), mut n)
+    if r == 0 && n > MAX_FIX_BYTES {
+        say("That is too long for me. Select a shorter part.", false)
+        return
+    }
+    if r == 0 {
+        a.asked = to_text(buf, n)
+        a.in_place = true
+        start_work(mut a, Job.Fix, FIX_RULES, fix_talk(a.asked))
+        Mac.sign(2)
+        return
+    }
+    if r == 2 {
+        say("This is a password field, or secure typing is on (Terminal has such a setting), so I left it alone.", false)
+        return
+    }
+    if !from_keys {
+        fix_copied(mut a)
+        return
+    }
+    say(if r == 1 { "To fix text in place, allow NudgeOS in Accessibility." } else { with_keys("Select some text first, then press {fix}.", settings(a)) }, false)
+}
+
+/// One key press for the things used most. Codes come after the last event code.
+priv fn shortcut(mut a: App, code: u64) needs { Mac } {
+    if a.s.phase == Phase.Listening || a.s.phase == Phase.Thinking { return }
+    if may_start(mut a.s, Mac.now_ms()) { Mac.hide() }
+    forget_said(mut a)
+    Mac.mark_app()
+    if code == 12 { fix_here(mut a, true) }
+    if code == 13 { let _ = obey(mut a, understand("what's next")) }
+    if code == 14 { open_menu(mut a, "add a task ") }
+    if code == 15 { open_menu(mut a, "ask ") }
+    if code == 16 { let _ = obey(mut a, Ask.Usage) }
+    if code == 18 { open_menu(mut a, "") }
+    if code == 19 { let _ = obey(mut a, Ask.Help) }
+}
+
+priv fn fix(mut a: App, text: str) needs { Mac } {
+    a.in_place = false
+    if text.len() > MAX_FIX_BYTES {
+        say("That is too long for me. Copy a shorter part.", false)
+        return
+    }
+    a.asked = text.clone()
+    say("Fixing…", false)
+    start_work(mut a, Job.Fix, FIX_RULES, fix_talk(text))
+}
+
+priv fn fix_copied(mut a: App) needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n: u64 = 0
+    let r = Mac.copied(mut buf.items.slice_mut(0, BUF), mut n)
+    if r == 2 {
+        say("That looks like a password, so I left it alone.", false)
+        return
+    }
+    let text = to_text(buf, n)
+    if r != 0 || text.trim().len() == 0 {
+        say("Copy the text first (⌘C), then ask me again.", false)
+        return
+    }
+    if n > BUF {
+        say("That is too long for me. Copy a shorter part.", false)
+        return
+    }
+    fix(mut a, text)
+}
+
+/// Does it. False when the words asked for nothing.
+priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
+    match ask {
+        .Words => return false
+        .FixCopied => fix_here(mut a, false)
+        .FixSpoken(text) => if text.len() == 0 { fix_here(mut a, false) } else { fix(mut a, text) }
+        .List => open_tasks(mut a)
+        .Add(words) => add_task(mut a, words)
+        .Done(words) => finish_task(mut a, words)
+        .Undo => undo(mut a)
+        .Question(who, q) => question(mut a, who, q)
+        .Answerer(who) => say(if set(a, "ask", who) { "From now on, ${who_name(who)} answers when you say \"ask\"." } else { "I could not save that." }, false)
+        .Private(rest) => private_wish(mut a, rest)
+        .CopyLast => {
+            if a.last.len() == 0 {
+                say("There is no answer to copy yet.", false)
+                return true
+            }
+            let b = std.bytes.of_str(a.last)
+            Mac.copy(b.view_of())
+            say("Copied. Press ⌘V to paste.", false)
+        }
+        .Usage => {
+            a.left = accounts(load(path_of(a, "accounts.txt")) ?? "")
+            a.report = ""
+            a.facts = ""
+            let folders = ""
+            for i in 0..a.left.len() { if a.left[i][0] == "claude" && a.left[i][2].len() > 0 { folders.push("${if folders.len() > 0 { "," } else { "" }}${a.left[i][2]}") } }
+            say("Counting…", false)
+            a.job = Job.Count
+            work_started(mut a.s, Mac.now_ms())
+            let f = std.bytes.of_str(folders)
+            Mac.usage_facts(f.view_of())
+        }
+        .Fitness => fitness(mut a)
+        .FitnessSetup => {
+            say(FITNESS_SETUP, false)
+            time_to_read(mut a.s, 1000)
+        }
+        .Help => {
+            show_pages(with_keys(HELP, settings(a)))
+            stay_open(mut a)
+        }
+        .SetKeys(name, said) => set_keys(mut a, name, said)
+        .Nudge => show_nudge(mut a)
+        .NudgeSet(on) => say(if !set(a, "nudge", if on { "on" } else { "off" }) { "I could not save that." } else if on { "The morning nudge is on." } else { "The morning nudge is off." }, false)
+        .Code(site) => login(mut a, site)
+    }
+    true
+}
+
+priv fn read_words(mut a: App, words: str) needs { Mac } {
+    let ask = understand(words)
+    a.remind = norm(words).starts_with("remind me")
+    if ask == Ask.Words { ask = remembered(words, load(path_of(a, "phrases.txt")) ?? "") }
+    // "Finished the call with Rahul" is only talk unless a task fits it.
+    match ask {
+        .Done(what) => {
+            let open = tasks_now(a) ?? Vec.new()
+            if said_number(what) == 0 && what.len() > 0 && find_task(open, what).is_none() { ask = Ask.Words }
+        }
+        _ => ()
+    }
+    if obey(mut a, ask) { return }
+    if sounds_private(words) || has_id(words) {
+        a.said = ""
+        say("That sounds private, so I did nothing with it.\nTo keep it, tap ${key_text(keys_of(settings(a), 5))} and type:\nprivate save name = value", false)
+        return
+    }
+    say(words, false)
+    a.said = words.clone()
+    if words.len() <= MAX_GUESS_BYTES && !has_long_number(words) { start_work(mut a, Job.Guess, GUESS_RULES, guess_talk(words)) }
+}
+
+// ---- the menu
+
+/// What the guess would do, in words. Empty when there is nothing to offer.
+priv fn guess_words(a: App) -> str needs { Mac } {
+    match a.guess {
+        .FixCopied => "Fix the text I copied"
+        .List => "Show my tasks"
+        .Add(words) => "Add a task: ${task_line(new_task(words, Mac.today()), Mac.today())}"
+        .Done(words) => {
+            let open = tasks_now(a) ?? Vec.new()
+            match find_task(open, words) {
+                .Some(i) => "Finish: ${open[i].title}"
+                .None => ""
+            }
+        }
+        _ => ""
+    }
+}
+
+/// `field` is what the typing line starts with.
+priv fn open_menu(mut a: App, field: str) needs { Mac } {
+    draw_menu(mut a, if a.said.len() > 0 { "You said \"${a.said}\". Pick what you meant." } else { "Type to search, or hold ${key_text(keys_of(settings(a), 5))} and talk" }, field, 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+/// Who answers a plain question.
+priv fn usual(a: App) -> str needs { Mac } { setting(settings(a), "ask") }
+
+priv fn meaning(a: App, words: str) -> Ask needs { Mac } {
+    let ask = understand(words)
+    if ask == Ask.Words { remembered(words, load(path_of(a, "phrases.txt")) ?? "") } else { ask }
+}
+
+/// The rows as the Mac draws them; `a.rows` keeps what each one does.
+priv fn row_text(a: App) -> str needs { Mac } {
+    let known = settings(a)
+    let out = ""
+    for i in 0..a.rows.len() { out.push("${a.rows[i].name.replace("\n", " ")}\u{1f}${with_keys(a.rows[i].hint, known)}\u{1f}1\u{1e}") }
+    out
+}
+
+priv fn draw_menu(mut a: App, title: str, field: str, take: u64) needs { Mac } {
+    a.rows = menu_rows(field, meaning(a, field), usual(a), Mac.today())
+    a.typed = field.clone()
+    if a.said.len() > 0 && take == 1 && field.len() == 0 {
+        // What was said comes first: my guess, then asking it, then keeping it as a task.
+        let all: Vec<MenuRow> = Vec.new()
+        let g = guess_words(a)
+        if g.len() > 0 { all.push(MenuRow { name: g, hint: "my guess", run: "=guess" }) }
+        if care(a.said) != Care.Nobody {
+            all.push(MenuRow { name: ask_line(usual(a), a.said), run: "=ask ${a.said}" })
+            all.push(MenuRow { name: "Add a task: ${a.said}", run: "add a task ${a.said}" })
+        }
+        for r in a.rows { all.push(r.clone()) }
+        a.rows = all
+    }
+    put_menu(a, title, field, take)
+}
+
+priv fn put_menu(a: App, title: str, field: str, take: u64) needs { Mac } {
+    let h = std.bytes.of_str(title)
+    let r = std.bytes.of_str(row_text(a))
+    let f = std.bytes.of_str(field)
+    Mac.menu(h.view_of(), r.view_of(), f.view_of(), take)
+}
+
+/// The tasks as rows: Enter or a click finishes one.
+priv fn open_tasks(mut a: App) needs { Mac } {
+    let open = tasks_now(a) ?? Vec.new()
+    let order = open_order(open)
+    if order.len() == 0 {
+        show_tasks(a)
+        return
+    }
+    let rows: Vec<MenuRow> = Vec.new()
+    for n in 0..order.len() {
+        if n < 18 { rows.push(MenuRow { name: open[order[n]].title.clone(), hint: day_words(open[order[n]].due, Mac.today()), run: "=done ${order[n]}" }) }
+    }
+    a.rows = rows
+    a.typed = ""
+    put_menu(a, "${order.len()} to do${if order.len() > 18 { ", the first 18 here" } else { "" }}. ↓ and Enter finishes one, \"undo\" brings it back.", "", 2)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+/// The typing changed: new rows, the same typing line.
+priv fn retype(mut a: App, words: str) needs { Mac } {
+    if a.s.phase != Phase.Menu { return }
+    a.typed = words.clone()
+    a.rows = menu_rows(words, meaning(a, words), usual(a), Mac.today())
+    let r = std.bytes.of_str(row_text(a))
+    Mac.rows(r.view_of())
+}
+
+priv fn remember(a: App, said: str, meant: Ask) needs { Mac } {
+    if sounds_private(said) || has_long_number(said) || has_id(said) { return }
+    let path = path_of(a, "phrases.txt")
+    match lesson(said, meant) {
+        .Some(line) => match load(path) {
+            // Newest first, so a corrected phrase wins over the old one.
+            .Some(old) => {
+                let _ = save(path, "${line}\n${old}")
+            }
+            .None => ()
+        }
+        .None => ()
+    }
+}
+
+priv fn read_chosen(mut a: App) needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let row: u64 = 0
+    let n = Mac.chosen(mut buf.items.slice_mut(0, BUF), mut row)
+    let words = to_text(buf, n)
+    let said = a.said.clone()
+    a.said = ""
+    // Enter can arrive before the last letter was looked at.
+    if words.trim().len() > 0 && words.trim() != a.typed.trim() {
+        a.rows = menu_rows(words, meaning(a, words), usual(a), Mac.today())
+        if row > 0 { row = 1 }
+    }
+    if row == 0 || row > a.rows.len() {
+        read_words(mut a, words)
+        return
+    }
+    let run = a.rows[row - 1].run.clone()
+    if run == "=guess" {
+        let meant = a.guess.clone()
+        remember(a, said, meant)
+        let _ = obey(mut a, meant)
+        return
+    }
+    if run.starts_with("=mac ") {
+        question(mut a, "mac", run[5..run.len()].clone())
+        return
+    }
+    if run.starts_with("=send ") {
+        let who = run.split(" ")[1].clone()
+        a.sure = true
+        question(mut a, who, run[(7 + who.len())..run.len()].clone())
+        a.sure = false
+        return
+    }
+    if run.starts_with("=ask ") {
+        let q = run[5..run.len()].clone()
+        let _ = obey(mut a, Ask.Question("", q))
+        return
+    }
+    if run.starts_with("=done ") {
+        finish_at(mut a, whole(run[6..run.len()]).to_u64(), a.rows[row - 1].name)
+        return
+    }
+    if run == "?" {
+        say(with_keys(DICTATE_HINT, settings(a)), false)
+        return
+    }
+    if run == words && words.len() > 0 {
+        read_words(mut a, words)
+        return
+    }
+    if run.ends_with(" ") {
+        // The words already said are most of what has to be typed.
+        open_menu(mut a, if said.len() > 0 { "${run}${bare(said)}" } else { run })
+        return
+    }
+    let ask = understand(run)
+    if said.len() > 0 { remember(a, said, ask) }
+    let _ = obey(mut a, ask)
+}
+
+priv const DICTATE_HINT: str = "Put your cursor where you want the words.\nHold {dictate}, talk, let go."
+
+priv fn type_words(mut a: App) needs { Mac } {
+    // A line break could send a message or run a command, so only plain spaces are typed.
+    let words = "${heard().replace("\n", " ").replace("\r", " ").replace("\t", " ")} "
+    let b = std.bytes.of_str(words)
+    let r = Mac.type_words(b.view_of())
+    if r == 0 {
+        let _ = step(mut a.s, Event.Escape, Mac.now_ms())
+        Mac.hide()
+        return
+    }
+    if r == 2 {
+        say("This is a password field, or secure typing is on (Terminal has such a setting), so I typed nothing.", false)
+        return
+    }
+    Mac.copy(b.view_of())
+    let why = if r == 1 { "To let me type for you, allow NudgeOS in Accessibility." } else { "You changed apps, so I did not type it." }
+    say("${words}\n\nCopied. Press ⌘V to paste.\n${why}", false)
+}
+
+priv fn show_answer(mut a: App) needs { Mac } {
+    if a.job == Job.Private {
+        private_do(mut a)
+        return
+    }
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n = Mac.answer(mut buf.items.slice_mut(0, BUF))
+    if a.job == Job.Guess {
+        a.guess = read_guess(to_text(buf, n), a.said)
+        let g = guess_words(a)
+        // It only asks. Nothing is done, and the keyboard stays with the app being used, until the person taps.
+        let tap = key_text(keys_of(settings(a), 5))
+        // Showing the list changes nothing, so it needs no yes.
+        if a.guess == Ask.List {
+            // This comes a moment later, when they may be typing, so it does not take the keyboard.
+            forget_said(mut a)
+            show_tasks(a)
+            return
+        }
+        if g.len() > 0 {
+            say("${a.said}\n\nDid you mean \"${g}\"?\nTap ${tap}, then Enter.", false)
+            return
+        }
+        if is_question(a.said) && care(a.said) == Care.Free {
+            let q = a.said.clone()
+            // The words stay known, so a tap can still correct what was meant.
+            question(mut a, "mac", q)
+            return
+        }
+        say("${a.said}\n\nTap ${tap} to ask this or keep it as a task.", false)
+        return
+    }
+    if a.job == Job.Answer {
+        a.last = clean_answer(to_text(buf, n), "")
+        say("${who_name(a.who)}\n\n${a.last}", false)
+        time_to_read(mut a.s, a.last.len())
+        return
+    }
+    if a.job == Job.Fitness {
+        match fitness_report(to_text(buf, n), Mac.today(), Mac.hour()) {
+            .Some(t) => {
+                say(t, false)
+                time_to_read(mut a.s, t.len())
+                let _ = set(a, "fitness", "on")
+            }
+            .None => {
+                say(FITNESS_SETUP, false)
+                time_to_read(mut a.s, 700)
+            }
+        }
+        return
+    }
+    if a.job == Job.Count {
+        a.facts = to_text(buf, n)
+        next_account(mut a)
+        return
+    }
+    if a.job == Job.Usage {
+        a.report.push(claude_usage(to_text(buf, n)))
+        next_account(mut a)
+        return
+    }
+    if a.job == Job.Code {
+        match login_code(to_text(buf, n)) {
+            .Some(code) => {
+                let c = std.bytes.of_str(code)
+                Mac.copy_secret(c.view_of())
+                let t = std.bytes.of_str("${code}\n\nCopied. It is wiped from the clipboard in a minute.")
+                Mac.show_private(t.view_of())
+            }
+            .None => say("Your password app gave no code for that name.", false)
+        }
+        return
+    }
+    let fixed = clean_answer(to_text(buf, n), a.asked)
+    if !is_believable(fixed, a.asked) {
+        say("I could not fix that one safely. Your text is unchanged.", false)
+        return
+    }
+    let b = std.bytes.of_str(fixed)
+    if a.in_place {
+        a.in_place = false
+        if fixed == a.asked {
+            say("Already fine. I changed nothing.", false)
+            a.s.show_ms = 2000
+            return
+        }
+        let r = Mac.replace(b.view_of())
+        if r == 0 {
+            // Quiet: the fixed text itself is the answer. The app's own ⌘Z takes it back.
+            let _ = step(mut a.s, Event.Escape, Mac.now_ms())
+            Mac.hide()
+            return
+        }
+        Mac.copy(b.view_of())
+        say("${fixed}\n\nCopied. ${if r == 4 { "This text can't be changed in place" } else { "The selection changed" }}, so I did not replace it. Press ⌘V to paste.", false)
+        time_to_read(mut a.s, fixed.len())
+        return
+    }
+    Mac.copy(b.view_of())
+    say("${fixed}\n\nCopied. Press ⌘V to paste.", false)
+    time_to_read(mut a.s, fixed.len())
+}
+
+priv fn forget_said(mut a: App) {
+    a.said = ""
+    a.guess = Ask.Words
+}
+
+priv fn event_of(code: u64) -> Event {
+    if code == 1 { return Event.KeyDown }
+    if code == 2 { return Event.KeyUp }
+    if code == 3 { return Event.Escape }
+    if code == 4 { return Event.EngineReady }
+    if code == 5 { return Event.EngineFailed }
+    if code == 6 { return Event.TextReady }
+    if code == 7 { return Event.TextFailed }
+    if code == 8 { return Event.AnswerReady }
+    if code == 9 { return Event.AnswerFailed }
+    if code == 10 { return Event.Chosen }
+    if code == 11 { return Event.DictateDown }
+    Event.Tick
+}
+
+/// The menu stays on screen while listening, so the things you can say are in front of you.
+priv fn begin_mic(mut a: App) needs { Mac } {
+    Mac.mark_app()
+    let r = Mac.mic_start()
+    if r == 0 {
+        if a.s.dictate { Mac.hide() } else if !a.s.from_menu { draw_menu(mut a, "Listening… let go when you are done", "", 0) }
+        Mac.sign(1)
+    }
+    if r != 0 {
+        mic_refused(mut a.s, Mac.now_ms())
+        say(if r == 1 { "Allow the microphone, then hold the keys again." } else { "No microphone found." }, false)
+    }
+}
+
+priv fn perform(act: Act, mut a: App) needs { Mac } {
+    match act {
+        .Nothing => ()
+        .StartMic => begin_mic(mut a)
+        .SendAudio => {
+            forget_said(mut a)
+            if !a.s.dictate && !a.s.from_menu { put_menu(a, "One moment…", "", 0) }
+            Mac.mic_stop(1)
+            Mac.sign(2)
+        }
+        .DropAudio => {
+            forget_said(mut a)
+            Mac.mic_stop(0)
+            Mac.hide()
+        }
+        .TypeWords => type_words(mut a)
+        .ShowDictateHint => {
+            Mac.mic_stop(0)
+            say(with_keys(DICTATE_HINT, settings(a)), false)
+        }
+        .ReadText => read_words(mut a, heard())
+        .ShowAnswer => show_answer(mut a)
+        // A guess that never came changes nothing: the words are already on screen.
+        .ShowNoAnswer => match a.job {
+            .Guess => ()
+            .Private => {
+                a.wish = PrivateAsk { verb: PrivateVerb.List }
+                say("Private stayed locked.", false)
+            }
+            .Fitness => {
+                say(FITNESS_SETUP, false)
+                time_to_read(mut a.s, 700)
+            }
+            .Fix => say("The local model did not answer. Your text is unchanged.", false)
+            .Answer => say("${who_name(a.who)} did not answer.", false)
+            .Count => next_account(mut a)
+            .Usage => {
+                a.report.push("  no answer")
+                next_account(mut a)
+            }
+            .Code => say("Your password app gave no code. Is it unlocked, and is the name right?", false)
+        }
+        .ReadChosen => read_chosen(mut a)
+        .ShowMenu => {
+            Mac.mic_stop(0)
+            open_menu(mut a, "")
+        }
+        .ShowLoading => say("Getting ready…", false)
+        .ShowNothingHeard => say("I didn't hear anything.", false)
+        .ShowEngineFailed => say("I can't hear you: the speech model did not load.\nTyping still works: tap ${key_text(keys_of(settings(a), 5))}.\nTo repair it, run scripts/get-parts.sh again.", false)
+        .Hide => {
+            a.wish = PrivateAsk { verb: PrivateVerb.List }
+            forget_said(mut a)
+            Mac.hide()
+        }
+    }
+}
+
+priv fn typed_in_test() -> str needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n: u64 = 0
+    let _ = Mac.copied(mut buf.items.slice_mut(0, BUF), mut n)
+    to_text(buf, n)
+}
+
+/// Runs the real loop with a sound file in place of the microphone, prints what the box shows.
+priv fn check_file(mut a: App, path: str, shot: str, dictate: bool) -> u8 needs { Mac, std.sys.Stdio } {
+    let sent: u64 = 0
+    let started = Mac.now_ms()
+    while Mac.now_ms() < started + 80000 {
+        let ev = event_of(Mac.next_event(20))
+        let act = step(mut a.s, ev, Mac.now_ms())
+        if ev == Event.EngineFailed || act == Act.ShowNothingHeard { return 1 }
+        if ev == Event.EngineReady {
+            let _ = step(mut a.s, if dictate { Event.DictateDown } else { Event.KeyDown }, 0)
+            let b = std.bytes.of_str(path)
+            if Mac.play_file(b.view_of()) != 0 { return 1 }
+            sent = Mac.now_ms()
+            perform(step(mut a.s, Event.KeyUp, sent), mut a)
+        } else {
+            perform(act, mut a)
+        }
+        if act == Act.TypeWords {
+            std.sys.Stdio.eprintln("${Mac.now_ms() - sent} ms, typed: ${typed_in_test()}")
+            return 0
+        }
+        if act == Act.ReadText { std.sys.Stdio.eprintln("${Mac.now_ms() - sent} ms, heard: ${heard()}") }
+        if act == Act.ShowAnswer || act == Act.ShowNoAnswer {
+            std.sys.Stdio.eprintln("${Mac.now_ms() - sent} ms, answered")
+        }
+        if a.s.phase == Phase.Showing {
+            let _ = Mac.next_event(200)
+            let b = std.bytes.of_str(shot)
+            std.sys.Stdio.eprintln("shown: ${heard_on_screen()}")
+            return if act == Act.ShowNoAnswer || Mac.snapshot(b.view_of()) != 0 { 1 } else { 0 }
+        }
+    }
+    1
+}
+
+priv fn finish_line(mut a: App, line: str) needs { Mac, std.sys.Stdio } {
+    while a.s.phase == Phase.Working { perform(step(mut a.s, event_of(Mac.next_event(50)), Mac.now_ms()), mut a) }
+    std.sys.Stdio.eprintln("> ${line}\n${heard_on_screen()}\n")
+}
+
+/// Runs typed lines one after another without a microphone, and prints what the box shows after each.
+/// "@2" picks menu row 2, "@tap" opens the menu, "@esc" closes it. An optional last ".png" is a picture.
+priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdio } {
+    let _ = step(mut a.s, Event.EngineReady, 0)
+    for line in lines {
+        let b = std.bytes.of_str(line)
+        if line.ends_with(".png") {
+            let _ = Mac.next_event(200)
+            if Mac.snapshot(b.view_of()) != 0 { return 1 }
+            continue
+        }
+        if line.starts_with("@copied ") {
+            let c = std.bytes.of_str(line[8..line.len()])
+            Mac.test_copied(c.view_of())
+            continue
+        }
+        if line == "@fix" || line == "@tasks" || line == "@new" {
+            shortcut(mut a, if line == "@fix" { 12 } else if line == "@tasks" { 13 } else { 14 })
+            finish_line(mut a, line)
+            continue
+        }
+        if line.starts_with("@type ") {
+            if a.s.phase != Phase.Menu { open_menu(mut a, "") }
+            retype(mut a, line[6..line.len()].clone())
+            finish_line(mut a, line)
+            continue
+        }
+        if line == "@listen" || line == "@think" {
+            if line == "@listen" { draw_menu(mut a, "Listening… let go when you are done", "", 0) }
+            Mac.sign(if line == "@listen" { 1 } else { 2 })
+            continue
+        }
+        if line == "@tap" || line == "@esc" {
+            let t = Mac.now_ms()
+            if line == "@tap" { let _ = step(mut a.s, Event.KeyDown, t) }
+            perform(step(mut a.s, if line == "@tap" { Event.KeyUp } else { Event.Escape }, t), mut a)
+        } else {
+            if a.s.phase != Phase.Menu { open_menu(mut a, "") }
+            Mac.test_pick(if line.starts_with("@") { said_number(line[1..line.len()]) } else { 0 }, b.view_of())
+            perform(step(mut a.s, event_of(Mac.next_event(500)), Mac.now_ms()), mut a)
+        }
+        finish_line(mut a, line)
+    }
+    0
+}
+
+priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let _ = Mac.start()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let a = App { model: "${home}/Library/Application Support/NudgeOS/models/writer.gguf", home: "${home}/Library/Application Support/NudgeOS" }
+    if args.len() > 1 && args[0] == "--say" {
+        Mac.test_copied(std.bytes.of_str("").view_of())
+        let lines: Vec<str> = Vec.new()
+        for i in 1..args.len() { lines.push(args[i].clone()) }
+        let code = check_lines(mut a, lines)
+        Mac.stop()
+        return code
+    }
+    let lost = ""
+    if args.len() == 0 {
+        for i in 0..KEYS.len() {
+            let k = keys_of(settings(a), i)
+            let l = std.bytes.of_str(k.letter)
+            if Mac.hotkey(i, k.mods.to_u64(), l.view_of()) != 0 { lost.push("\n${key_text(k)}   ${KEYS[i][1]}") }
+        }
+        if lost.len() > 0 {
+            say("Another app or macOS already uses:${lost}\n\nFree them, or open the menu from my icon in the menu bar and type:\nshortcut for talk is control option space", false)
+            let _ = may_start(mut a.s, Mac.now_ms())
+            stay_open(mut a)
+        }
+    }
+    let speech = std.bytes.of_str("${home}${MODEL}")
+    Mac.load_engine(speech.view_of())
+    if args.len() == 4 && (args[0] == "--check" || args[0] == "--check-dictate") {
+        let c = std.bytes.of_str(args[3])
+        Mac.test_copied(c.view_of())
+        let code = check_file(mut a, args[1], args[2], args[0] == "--check-dictate")
+        Mac.stop()
+        return code
+    }
+    while true {
+        let code = Mac.next_event(100)
+        if code == 17 {
+            let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+            let n = Mac.typed(mut buf.items.slice_mut(0, BUF))
+            retype(mut a, to_text(buf, n))
+            continue
+        }
+        if code >= 12 {
+            shortcut(mut a, code)
+            continue
+        }
+        let act = step(mut a.s, event_of(code), Mac.now_ms())
+        perform(act, mut a)
+        maybe_nudge(mut a)
+        if a.worked_ms > 0 && a.s.phase != Phase.Working && Mac.now_ms() - a.worked_ms > REST_MS {
+            a.worked_ms = 0
+            Mac.rest()
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { provide { Mac } { run() } } }

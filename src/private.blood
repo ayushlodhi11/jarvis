@@ -1,0 +1,149 @@
+/// Private things: names and values. Pure: this file never sees the lock, the file or the screen.
+/// Nothing here is ever given to a model, on this Mac or online.
+namespace nudgeos
+
+@derive(Copy, Eq)
+pub enum PrivateVerb { List, Show, Copy, Save, Delete, Unclear }
+
+@derive(Eq)
+pub struct PrivateAsk {
+    verb: PrivateVerb
+    name: str = ""
+    value: str = ""
+}
+
+@derive(Eq)
+pub struct Secret { name: str, value: str }
+
+/// `rest` is what came after "private".
+pub fn private_ask(rest: str) -> PrivateAsk {
+    let s: str = rest.trim()
+    let low = std.text.ascii_lower_str(s)
+    if low.len() == 0 || low == "list" || low == "things" { return PrivateAsk { verb: PrivateVerb.List } }
+    for lead in ["save ", "add "] {
+        if !low.starts_with(lead) { continue }
+        let body = s[lead.len()..s.len()].clone()
+        // The first mark splits, so a value may hold any of them.
+        let at = body.len()
+        let skip: u64 = 0
+        for mark in ["=", ": ", " is "] {
+            let cut = std.text.ascii_lower_str(body).split(mark)
+            if cut.len() > 1 && cut[0].len() < at {
+                at = cut[0].len()
+                skip = mark.len()
+            }
+        }
+        if skip == 0 { return PrivateAsk { verb: PrivateVerb.Save, name: tidy(body) } }
+        return PrivateAsk { verb: PrivateVerb.Save, name: tidy(body[0..at]), value: tidy(body[(at + skip)..body.len()]) }
+    }
+    for lead in ["copy ", "delete ", "remove ", "show "] {
+        if !low.starts_with(lead) { continue }
+        let verb = if lead == "copy " { PrivateVerb.Copy } else if lead == "show " { PrivateVerb.Show } else { PrivateVerb.Delete }
+        return show_or_not(verb, s[lead.len()..s.len()])
+    }
+    show_or_not(PrivateVerb.Show, s)
+}
+
+/// A value may be in there when somebody forgot to say "save": then no name is taken from it at all.
+priv fn show_or_not(verb: PrivateVerb, s: str) -> PrivateAsk {
+    if s.contains("=") || s.contains(": ") || std.text.ascii_lower_str(s).contains(" is ") { return PrivateAsk { verb: PrivateVerb.Unclear } }
+    PrivateAsk { verb: verb, name: bare(s) }
+}
+
+priv fn tidy(s: str) -> str {
+    let t = s.replace("\t", " ").replace("\n", " ")
+    let u: str = t.trim()
+    u.clone()
+}
+
+/// None when a line is broken: then nothing may be saved over it.
+pub fn read_secrets(text: str) -> Option<Vec<Secret>> {
+    let out: Vec<Secret> = Vec.new()
+    for line in text.split("\n") {
+        if line.len() == 0 { continue }
+        let p = line.split("\t")
+        if p.len() != 2 || p[0].len() == 0 { return .None }
+        out.push(Secret { name: p[0].clone(), value: p[1].clone() })
+    }
+    .Some(out)
+}
+
+pub fn write_secrets(all: Vec<Secret>) -> str {
+    let out = ""
+    for i in 0..all.len() { out.push("${all[i].name}\t${all[i].value}\n") }
+    out
+}
+
+/// Only the full name: for deleting.
+pub fn exact_secret(all: Vec<Secret>, name: str) -> Option<u64> {
+    let want = std.text.ascii_lower_str(name)
+    for i in 0..all.len() { if std.text.ascii_lower_str(all[i].name) == want { return .Some(i) } }
+    .None
+}
+
+priv fn harmless(w: str) -> bool { w == "password" || w == "number" || w == "code" || w == "details" || w == "card" || w == "key" || w == "please" }
+
+/// "Wi-Fi", "wi fi" and "wifi" are one name.
+pub fn squash(s: str) -> str { std.text.ascii_lower_str(s).replace("-", "").replace(" ", "").replace("_", "") }
+
+/// The one thing this name means: the exact name first, else the only one holding every word said.
+pub fn find_secret(all: Vec<Secret>, name: str) -> Option<u64> {
+    let want = std.text.ascii_lower_str(name)
+    for i in 0..all.len() { if std.text.ascii_lower_str(all[i].name) == want { return .Some(i) } }
+    for i in 0..all.len() { if squash(all[i].name) == squash(name) { return .Some(i) } }
+    let words = key_words(name.replace("-", ""))
+    if words.len() == 0 { return .None }
+    let hit: u64 = 0
+    let at: u64 = 0
+    for i in 0..all.len() {
+        let has = key_words(all[i].name.replace("-", ""))
+        let every = true
+        for w in words { if !has.contains(w) { every = false } }
+        if every {
+            hit += 1
+            at = i
+        }
+    }
+    if hit > 0 { return if hit == 1 { .Some(at) } else { .None } }
+    // "wifi password" for a thing called "wifi": the only one whose whole name was said.
+    for i in 0..all.len() {
+        let has = key_words(all[i].name.replace("-", ""))
+        let every = has.len() > 0
+        for w in has { if !words.contains(w) { every = false } }
+        // "work wifi" is not "wifi": only words that say nothing about which one may be extra.
+        for w in words { if !has.contains(w) && !harmless(w) { every = false } }
+        if every {
+            hit += 1
+            at = i
+        }
+    }
+    if hit == 1 { .Some(at) } else { .None }
+}
+
+pub fn secret_names(all: Vec<Secret>) -> str {
+    if all.len() == 0 { return "Nothing is saved in Private yet.\nOpen the menu and type: private save passport number = ..." }
+    let out = "In Private:"
+    for i in 0..all.len() { out.push("\n${all[i].name}") }
+    out
+}
+
+/// Talk that sounds like a secret is never offered to the model as a guess.
+pub fn sounds_private(said: str) -> bool {
+    let low = std.text.ascii_lower_str(said)
+    if low.starts_with("save ") || low.contains("=") { return true }
+    for w in ["private", "privat", "privet", "wifi", "wi-fi", "login is", "password", "passcode", "passport", "aadhaar", "aadhar", "pan number", "pan card", " pin ", "pin is", "pin number", "cvv", "card number", "account number", "secret", "api key", "access key", "token is", "my token", "github token", "aws key", "recovery code", "seed phrase"] {
+        if low.contains(w) { return true }
+    }
+    false
+}
+
+/// Four digits or more in a row: maybe a card, a code or an ID. Never shown to the model, never remembered.
+pub fn has_long_number(said: str) -> bool {
+    let run: u64 = 0
+    for i in 0..said.len() {
+        let b = said.byte(i)
+        run = if b >= 48 && b <= 57 { run + 1 } else { 0 }
+        if run >= 4 { return true }
+    }
+    false
+}

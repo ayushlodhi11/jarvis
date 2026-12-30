@@ -1,0 +1,4 @@
+.blood/
+build/
+vendor/transcribe/
+.DS_Store

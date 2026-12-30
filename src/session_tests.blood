@@ -1,0 +1,130 @@
+namespace nudgeos
+
+priv fn ready() -> Session {
+    let s = Session {}
+    let _ = step(mut s, Event.EngineReady, 0)
+    s
+}
+
+test "hold, speak, let go, see words, then it leaves" {
+    let s = ready()
+    assert step(mut s, Event.KeyDown, 1000) == Act.StartMic
+    assert step(mut s, Event.KeyUp, 3000) == Act.SendAudio
+    assert step(mut s, Event.TextReady, 3200) == Act.ReadText
+    assert step(mut s, Event.Tick, 3300) == Act.Nothing
+    assert step(mut s, Event.Tick, 3200 + SHOW_MS) == Act.Hide
+    assert s.phase == Phase.Idle
+}
+
+test "a quick tap opens the menu, never becomes words" {
+    let s = ready()
+    let _ = step(mut s, Event.KeyDown, 1000)
+    assert step(mut s, Event.KeyUp, 1000 + TAP_MS - 1) == Act.ShowMenu
+    assert step(mut s, Event.TextReady, 1400) == Act.Nothing
+}
+
+test "escape throws the sound away, and late words stay hidden" {
+    let s = ready()
+    let _ = step(mut s, Event.KeyDown, 1000)
+    assert step(mut s, Event.Escape, 2000) == Act.DropAudio
+    assert step(mut s, Event.KeyUp, 2100) == Act.Nothing
+
+    let _ = step(mut s, Event.KeyDown, 3000)
+    let _ = step(mut s, Event.KeyUp, 4000)
+    assert step(mut s, Event.Escape, 4050) == Act.Hide
+    assert step(mut s, Event.TextReady, 4100) == Act.Nothing
+}
+
+test "a stuck key stops recording by itself" {
+    let s = ready()
+    let _ = step(mut s, Event.KeyDown, 0)
+    assert step(mut s, Event.Tick, MAX_TALK_MS) == Act.SendAudio
+    assert step(mut s, Event.KeyUp, MAX_TALK_MS + 5) == Act.Nothing
+}
+
+test "it never records before the engine is ready" {
+    let s = Session {}
+    assert step(mut s, Event.KeyDown, 10) == Act.ShowLoading
+    assert step(mut s, Event.KeyUp, 900) == Act.Nothing
+}
+
+test "any order of events: the mic is only open while listening" (seed: u64, mut t: std.Tape) {
+    let s = ready()
+    let open = false
+    let now: u64 = 0
+    for _i in 0..60 {
+        now += t.pick(4000)
+        let n = t.pick(8)
+        let ev = if n == 0 { Event.Tick } else if n == 1 { Event.KeyDown } else if n == 2 { Event.KeyUp } else if n == 3 { Event.Escape } else if n == 4 { Event.TextReady } else if n == 5 { Event.Chosen } else if n == 6 { Event.DictateDown } else { Event.TextFailed }
+        let act = step(mut s, ev, now)
+        if act == Act.StartMic {
+            assert !open
+            open = true
+        }
+        if act == Act.SendAudio || act == Act.DropAudio || act == Act.ShowMenu || act == Act.ShowDictateHint { open = false }
+        assert open == (s.phase == Phase.Listening)
+    }
+}
+
+test "escape while the model works: a late answer changes nothing" {
+    let s = ready()
+    work_started(mut s, 1000)
+    assert step(mut s, Event.Escape, 1200) == Act.Hide
+    assert step(mut s, Event.AnswerReady, 1300) == Act.Nothing
+}
+
+test "a model that never answers is given up on" {
+    let s = ready()
+    work_started(mut s, 0)
+    assert step(mut s, Event.Tick, MAX_WORK_MS - 1) == Act.Nothing
+    assert step(mut s, Event.Tick, MAX_WORK_MS) == Act.ShowNoAnswer
+    assert step(mut s, Event.AnswerReady, MAX_WORK_MS + 1) == Act.Nothing
+}
+
+test "talking again while the model works drops its late answer" {
+    let s = ready()
+    work_started(mut s, 1000)
+    assert step(mut s, Event.KeyDown, 1100) == Act.StartMic
+    assert step(mut s, Event.AnswerReady, 1300) == Act.Nothing
+}
+
+test "the menu stays until something is picked, and a second tap closes it" {
+    let s = ready()
+    let _ = step(mut s, Event.KeyDown, 0)
+    let _ = step(mut s, Event.KeyUp, 100)
+    assert step(mut s, Event.Tick, 900000) == Act.Nothing
+    assert step(mut s, Event.Chosen, 900001) == Act.ReadChosen
+    assert step(mut s, Event.Chosen, 900002) == Act.Nothing
+    menu_opened(mut s, 900003)
+    assert step(mut s, Event.KeyDown, 900100) == Act.StartMic
+    assert step(mut s, Event.KeyUp, 900200) == Act.DropAudio
+    assert s.phase == Phase.Idle
+}
+
+test "holding the keys in the menu talks as usual" {
+    let s = ready()
+    menu_opened(mut s, 0)
+    assert step(mut s, Event.KeyDown, 100) == Act.StartMic
+    assert step(mut s, Event.KeyUp, 2000) == Act.SendAudio
+}
+
+test "dictation is typed, never read as a command" {
+    let s = ready()
+    assert step(mut s, Event.DictateDown, 0) == Act.StartMic
+    assert step(mut s, Event.KeyDown, 100) == Act.Nothing
+    assert step(mut s, Event.KeyUp, 2000) == Act.SendAudio
+    assert step(mut s, Event.TextReady, 2100) == Act.TypeWords
+    let _ = step(mut s, Event.KeyDown, 3000)
+    let _ = step(mut s, Event.KeyUp, 5000)
+    assert step(mut s, Event.TextReady, 5100) == Act.ReadText
+}
+
+test "tapping the dictation keys types nothing" {
+    let s = ready()
+    let _ = step(mut s, Event.DictateDown, 0)
+    assert step(mut s, Event.KeyUp, 100) == Act.ShowDictateHint
+    assert step(mut s, Event.TextReady, 200) == Act.Nothing
+    let _ = step(mut s, Event.DictateDown, 300)
+    assert step(mut s, Event.Escape, 900) == Act.DropAudio
+    assert step(mut s, Event.TextReady, 950) == Act.Nothing
+}

@@ -1,0 +1,194 @@
+/// What the box does next. Pure: no microphone, screen or clock in here, so every path is testable.
+namespace nudgeos
+
+/// A press shorter than this is a tap, not talking.
+pub const TAP_MS: u64 = 250
+/// How long the words stay on screen.
+pub const SHOW_MS: u64 = 8000
+/// Longest single recording, so a stuck key cannot record for ever.
+pub const MAX_TALK_MS: u64 = 180000
+/// The model gets this long, its first start included.
+pub const MAX_WORK_MS: u64 = 60000
+
+@derive(Copy, Eq)
+pub enum Phase { Loading, Idle, Listening, Thinking, Working, Showing, Menu }
+
+@derive(Copy, Eq)
+pub enum Event { Tick, KeyDown, DictateDown, KeyUp, Escape, EngineReady, EngineFailed, TextReady, TextFailed, AnswerReady, AnswerFailed, Chosen }
+
+@derive(Copy, Eq)
+pub enum Act {
+    Nothing
+    StartMic
+    /// Stop recording and turn it into words.
+    SendAudio
+    /// Stop recording and throw the sound away.
+    DropAudio
+    /// Words are ready: put them where the cursor is, whatever they say.
+    TypeWords
+    /// The dictation keys were only tapped.
+    ShowDictateHint
+    /// Words are ready: find out what they ask for.
+    ReadText
+    ShowAnswer
+    ShowNoAnswer
+    /// A tap: stop recording and show everything the app can do.
+    ShowMenu
+    /// A menu row was picked, or words were typed.
+    ReadChosen
+    ShowLoading
+    ShowNothingHeard
+    ShowEngineFailed
+    Hide
+}
+
+@derive(Copy)
+pub struct Session {
+    phase: Phase = Phase.Loading
+    since_ms: u64 = 0
+    /// The keys went down while the menu was open, so a tap closes it.
+    from_menu: bool = false
+    /// The speech model is loaded, or will never be: then typing is all there is.
+    ready: bool = false
+    deaf: bool = false
+    /// This recording is dictation, never a command.
+    dictate: bool = false
+    /// How long this text stays: long answers need longer.
+    show_ms: u64 = SHOW_MS
+}
+
+priv fn enter(mut s: Session, phase: Phase, now_ms: u64) {
+    s.phase = phase
+    s.since_ms = now_ms
+    s.show_ms = SHOW_MS
+}
+
+priv fn age(s: Session, now_ms: u64) -> u64 {
+    if now_ms > s.since_ms { now_ms - s.since_ms } else { 0 }
+}
+
+pub fn step(mut s: Session, ev: Event, now_ms: u64) -> Act {
+    let held = age(s, now_ms)
+    match ev {
+        .EngineReady => {
+            s.ready = true
+            if s.phase != Phase.Loading { return Act.Nothing }
+            enter(mut s, Phase.Idle, now_ms)
+            // Takes "Getting ready" away.
+            Act.Hide
+        }
+        .EngineFailed => {
+            s.deaf = true
+            enter(mut s, Phase.Showing, now_ms)
+            s.show_ms = 20000
+            Act.ShowEngineFailed
+        }
+        .KeyDown | .DictateDown => {
+            if s.deaf {
+                if s.phase == Phase.Menu || ev == Event.DictateDown { return Act.Nothing }
+                enter(mut s, Phase.Menu, now_ms)
+                return Act.ShowMenu
+            }
+            if !s.ready { return Act.ShowLoading }
+            if s.phase == Phase.Listening || s.phase == Phase.Thinking { return Act.Nothing }
+            s.from_menu = s.phase == Phase.Menu
+            s.dictate = ev == Event.DictateDown
+            enter(mut s, Phase.Listening, now_ms)
+            Act.StartMic
+        }
+        .KeyUp => {
+            if s.phase != Phase.Listening { return Act.Nothing }
+            if held < TAP_MS {
+                if s.dictate {
+                    enter(mut s, Phase.Showing, now_ms)
+                    return Act.ShowDictateHint
+                }
+                if s.from_menu {
+                    enter(mut s, Phase.Idle, now_ms)
+                    return Act.DropAudio
+                }
+                enter(mut s, Phase.Menu, now_ms)
+                return Act.ShowMenu
+            }
+            enter(mut s, Phase.Thinking, now_ms)
+            Act.SendAudio
+        }
+        .Escape => {
+            let was = s.phase
+            if was == Phase.Loading || was == Phase.Idle { return Act.Hide }
+            enter(mut s, Phase.Idle, now_ms)
+            if was == Phase.Listening { Act.DropAudio } else { Act.Hide }
+        }
+        .TextReady => {
+            // Escape already threw this one away.
+            if s.phase != Phase.Thinking { return Act.Nothing }
+            enter(mut s, Phase.Showing, now_ms)
+            if s.dictate { Act.TypeWords } else { Act.ReadText }
+        }
+        .AnswerReady => {
+            // Escape already cancelled it, so the clipboard must stay as it was.
+            if s.phase != Phase.Working { return Act.Nothing }
+            enter(mut s, Phase.Showing, now_ms)
+            Act.ShowAnswer
+        }
+        .AnswerFailed => {
+            if s.phase != Phase.Working { return Act.Nothing }
+            enter(mut s, Phase.Showing, now_ms)
+            Act.ShowNoAnswer
+        }
+        .Chosen => {
+            if s.phase != Phase.Menu { return Act.Nothing }
+            enter(mut s, Phase.Showing, now_ms)
+            Act.ReadChosen
+        }
+        .TextFailed => {
+            if s.phase != Phase.Thinking { return Act.Nothing }
+            enter(mut s, Phase.Showing, now_ms)
+            Act.ShowNothingHeard
+        }
+        .Tick => {
+            if s.phase == Phase.Showing && held >= s.show_ms {
+                enter(mut s, Phase.Idle, now_ms)
+                return Act.Hide
+            }
+            if s.phase == Phase.Working && held >= MAX_WORK_MS {
+                enter(mut s, Phase.Showing, now_ms)
+                return Act.ShowNoAnswer
+            }
+            if s.phase == Phase.Listening && held >= MAX_TALK_MS {
+                enter(mut s, Phase.Thinking, now_ms)
+                return Act.SendAudio
+            }
+            Act.Nothing
+        }
+    }
+}
+
+/// The microphone would not start, so nothing is being recorded.
+pub fn mic_refused(mut s: Session, now_ms: u64) { enter(mut s, Phase.Showing, now_ms) }
+
+/// The words asked for the model.
+pub fn work_started(mut s: Session, now_ms: u64) { enter(mut s, Phase.Working, now_ms) }
+
+/// A menu row needs a few typed words first.
+pub fn menu_opened(mut s: Session, now_ms: u64) { enter(mut s, Phase.Menu, now_ms) }
+
+/// Text of this length stays long enough to read calmly, a minute and a half at most.
+pub fn time_to_read(mut s: Session, letters: u64) {
+    let ms = SHOW_MS + letters * 70
+    s.show_ms = if ms < 90000 { ms } else { 90000 }
+}
+
+/// Something to show that nobody asked for, like the nudge. False when the box is busy.
+pub fn may_interrupt(mut s: Session, now_ms: u64) -> bool {
+    if s.phase != Phase.Idle { return false }
+    enter(mut s, Phase.Showing, now_ms)
+    true
+}
+
+/// A shortcut starts something new: whatever was on screen goes. False while the box is busy hearing.
+pub fn may_start(mut s: Session, now_ms: u64) -> bool {
+    if s.phase == Phase.Loading || s.phase == Phase.Listening || s.phase == Phase.Thinking { return false }
+    enter(mut s, Phase.Showing, now_ms)
+    true
+}

@@ -1,0 +1,21 @@
+namespace nudgeos
+
+test "clear secrets go to nobody" {
+    for q in ["my aadhaar number is 1234 5678 9012 is that valid", "my PAN is ABCDE1234F", "is abcde1234f, a real pan", "my otp is 482193", "my atm code is 4821", "my card is 4111.1111.1111.1111", "is 4111-1111-1111-1111 a visa", "my cvc is 123", "my pass word is hunter2", "my API-key is abcd1234efgh", "check this token \"ghp_abcdefghijk123\"", "key:AKIAABCDEFGHIJKLMNOP", "postgres://sam:hunter2@db.example.com", "password = hunter2", "password: hunter2", "my pin for the bank is 4821", "otp 482193"] {
+        assert care(q) == Care.Nobody
+    }
+}
+
+test "what may be private needs a key press" {
+    for q in ["why is my wifi password blue-horse not working", "hunter2 is my bank login", "my password is not working", "why is my wifi slow", "how do i reset my password", "call me on 98765 43210", "what day is 1735689600", "is my seed phrase apple river moon safe", "my recovery code is red-fox-lamp", "is a8f3kd92mfk20slq valid", "what is a private key", "is my passphrase green-lamp ok", "login as admin with pwd rabbit", "is 192.168.100.200 a private address"] { assert care(q) == Care.AskFirst }
+}
+
+test "ordinary questions are free" {
+    for q in ["what's a secretary bird", "did sales grow from 2019 - 2024", "what does x == y mean in javascript", "what is a kubernetes secret", "who is the secretary of state", "why is the sky blue", "is 20 30 more than 40", "how do api tokens work", "what is a primary key", "where is eyjafjallajokull", "what happened in 2026", "how do I sort a task-list", "is python 3.14 out"] {
+        assert care(q) == Care.Free
+    }
+}
+
+test "other alphabets do not break it" {
+    assert care("मेरा पासवर्ड क्या है") == Care.Free && care("mera pin 4821 है") == Care.Nobody
+}

@@ -1,0 +1,139 @@
+/// Who may see a question. No list of words catches everything, so there are three answers: what is clearly a
+/// secret goes to nobody, what may hold one needs a key press before it leaves this Mac, the rest is free.
+namespace nudgeos
+
+@derive(Copy, Eq)
+pub enum Care { Free, AskFirst, Nobody }
+
+priv fn is_num(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn is_letter(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) }
+
+/// So many digits or more, with only spaces, dots and dashes between: a card, a phone, an ID. Two years pass.
+priv fn long_digits(s: str, least: u64) -> bool {
+    let run = ""
+    let gap = false
+    for i in 0..(s.len() + 1) {
+        let b = if i < s.len() { s.byte(i) } else { 10u8 }
+        if is_num(b) {
+            run.push(s[i..(i + 1)])
+            continue
+        }
+        if (b == 32 || b == 45 || b == 46) && run.len() > 0 {
+            gap = true
+            continue
+        }
+        let years = gap && run.len() == 8 && (run.starts_with("19") || run.starts_with("20")) && (run[4..6] == "19" || run[4..6] == "20")
+        if run.len() >= least && !years { return true }
+        run = ""
+        gap = false
+    }
+    false
+}
+
+/// How many letters, digits, dashes and underscores follow the first place this mark stands.
+priv fn after_mark(low: str, mark: str) -> u64 {
+    let cut = low.split(mark)
+    let best: u64 = 0
+    for k in 1..cut.len() {
+        let n: u64 = 0
+        while n < cut[k].len() && (is_num(cut[k].byte(n)) || is_letter(cut[k].byte(n)) || cut[k].byte(n) == 45 || cut[k].byte(n) == 95) { n += 1 }
+        if n > best { best = n }
+    }
+    best
+}
+
+/// ABCDE1234F
+priv fn is_pan(w: str) -> bool {
+    if w.len() != 10 { return false }
+    for i in 0..10 { if (i < 5 || i == 9) != is_letter(w.byte(i)) || (i >= 5 && i < 9) != is_num(w.byte(i)) { return false } }
+    true
+}
+
+/// Lower case words, with everything that is not a letter, a digit or an apostrophe as a gap.
+priv fn plain_words(s: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(s.replace("’", "'"))
+    let out: Vec<str> = Vec.new()
+    let from: u64 = 0
+    for i in 0..(low.len() + 1) {
+        if i < low.len() && (is_num(low.byte(i)) || is_letter(low.byte(i)) || low.byte(i) == 39 || low.byte(i) >= 128) { continue }
+        if i > from { out.push(low[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
+
+/// Cards, IDs, keys and logins that show by their shape alone.
+pub fn has_id(said: str) -> bool {
+    if long_digits(said, 12) { return true }
+    let low = std.text.ascii_lower_str(said)
+    for mark in ["ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "npm_", "hf_", "shpat_", "xoxb-", "xoxp-", "akia", "aiza", "sk-ant-", "sk-proj-", "sk_live_"] { if after_mark(low, mark) >= 8 { return true } }
+    if after_mark(low, "eyj") >= 24 || after_mark(" ${low}", " sk-") >= 16 || low.contains("-----begin") { return true }
+    for w in low.split(" ") {
+        let at = w.split("://")
+        if at.len() > 1 && at[1].contains(":") && at[1].contains("@") { return true }
+    }
+    for w in plain_words(said) { if is_pan(w) { return true } }
+    false
+}
+
+/// "my otp is 482193", "password: hunter2": a secret's name, then its value.
+priv fn tells_secret(q: str) -> bool {
+    let w = plain_words(q.replace("==", " equals ").replace("=", " is ").replace(":", " is "))
+    for i in 0..w.len() {
+        let hard = false
+        for k in ["otp", "pin", "cvv", "cvc", "password", "passcode", "passwort", "pan", "aadhaar", "aadhar", "passport", "secret"] { if w[i] == k { hard = true } }
+        if w[i] == "word" && i > 0 && w[i - 1] == "pass" { hard = true }
+        let soft = false
+        for k in ["code", "key", "token", "card", "login", "account", "number", "id", "wifi", "fi"] { if w[i] == k { soft = true } }
+        if !hard && !soft { continue }
+        // The value follows "is", at most two words later: "my card number is 41", "my pin for the bank is 12".
+        for j in (i + 1)..(i + 5) {
+            if j + 1 >= w.len() { break }
+            if w[j] != "is" && w[j] != "was" { continue }
+            let v = w[j + 1].clone()
+            let digits = false
+            for b in 0..v.len() { if is_num(v.byte(b)) { digits = true } }
+            if digits { return true }
+            if !hard { break }
+            let talk = false
+            for t in ["not", "wrong", "too", "in", "expired", "correct", "safe", "strong", "weak", "the", "a", "an", "being", "stored", "required", "invalid", "never", "always", "it", "that", "used", "incorrect", "rejected", "lost", "missing", "needed", "called", "better", "still", "only", "is", "so", "very", "there", "this", "for", "visible"] { if v == t { talk = true } }
+            if !talk { return true }
+            break
+        }
+        // "my cvc 123" and "otp 482193"
+        if hard && i + 1 < w.len() && w[i + 1].len() >= 3 && is_num(w[i + 1].byte(0)) { return true }
+    }
+    false
+}
+
+/// Sixteen or more letters and digits in one piece, both kinds: a key more often than a word.
+priv fn is_keylike(w: str) -> bool {
+    let nums: u64 = 0
+    let letters: u64 = 0
+    for i in 0..w.len() {
+        if is_num(w.byte(i)) { nums += 1 }
+        if is_letter(w.byte(i)) { letters += 1 }
+    }
+    w.len() >= 16 && nums >= 2 && letters >= 2
+}
+
+pub fn care(q: str) -> Care {
+    if has_id(q) || tells_secret(q) { return Care.Nobody }
+    // A phone, a time stamp, an address: only the person knows.
+    if long_digits(q, 8) { return Care.AskFirst }
+    let own = false
+    let named = false
+    let maybe = false
+    let words = plain_words(q)
+    for i in 0..words.len() {
+        for k in ["my", "mine", "our", "his", "her", "their", "mom's", "mum's", "dad's", "wife's", "husband's"] { if words[i] == k { own = true } }
+        for k in ["password", "passwords", "passcode", "aadhaar", "aadhar", "otp", "cvv", "cvc", "passphrase", "passwd", "pwd", "bearer", "username", "voter"] { if words[i] == k { named = true } }
+        for k in ["private", "wifi", "login", "pin", "pan", "passport", "token", "key", "secret", "secrets", "credentials", "bank", "atm", "salary", "account", "iban", "ifsc", "upi", "ssn", "license", "licence", "diagnosis", "medical", "health", "loan", "tax", "code", "id", "card", "mnemonic"] { if words[i] == k { maybe = true } }
+        if words[i] == "word" && i > 0 && words[i - 1] == "pass" { named = true }
+        if is_keylike(words[i]) { named = true }
+    }
+    // The same phrases that stop a guess stop a question here.
+    let low = std.text.ascii_lower_str(q)
+    for k in ["seed phrase", "recovery code", "recovery phrase", "backup code", "private key", "secret key", "api key is", "security question", "maiden name", "card number", "account number", "pin number", "pan number", "pan card", "login is", "date of birth", "security answer", "combination is", "access key", "upi id"] { if low.contains(k) { named = true } }
+    if named || (own && maybe) { Care.AskFirst } else { Care.Free }
+}

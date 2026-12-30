@@ -1,0 +1,47 @@
+namespace nudgeos
+
+test "private by voice and typing" {
+    assert private_ask("") == PrivateAsk { verb: PrivateVerb.List }
+    assert private_ask("passport number") == PrivateAsk { verb: PrivateVerb.Show, name: "passport number" }
+    assert private_ask("copy passport number.") == PrivateAsk { verb: PrivateVerb.Copy, name: "passport number" }
+    assert private_ask("delete old card") == PrivateAsk { verb: PrivateVerb.Delete, name: "old card" }
+    assert private_ask("save Passport number = A=1: b is C.") == PrivateAsk { verb: PrivateVerb.Save, name: "Passport number", value: "A=1: b is C." }
+    assert private_ask("add wifi is hunter 2") == PrivateAsk { verb: PrivateVerb.Save, name: "wifi", value: "hunter 2" }
+    assert private_ask("save wifi") == PrivateAsk { verb: PrivateVerb.Save, name: "wifi" }
+    assert understand("Private, passport number.") == Ask.Private("passport number.")
+    assert understand("My private things") == Ask.Private("things")
+    assert understand("Privately I disagree") == Ask.Words
+}
+
+test "a value cannot add a second entry, and broken data is refused" {
+    let v: Vec<Secret> = Vec.new()
+    let a = private_ask("save a = x\ty\nb\tz")
+    v.push(Secret { name: a.name.clone(), value: a.value.clone() })
+    match read_secrets(write_secrets(v)) {
+        .Some(back) => assert back.len() == 1 && back[0].value == "x y b z"
+        .None => assert false
+    }
+    assert read_secrets("no tab") == .None && read_secrets("\tx\n") == .None
+}
+
+test "only one clear match opens" {
+    let v: Vec<Secret> = Vec.new()
+    v.push(Secret { name: "Passport number", value: "1" })
+    v.push(Secret { name: "Mum passport number", value: "2" })
+    v.push(Secret { name: "Wifi", value: "3" })
+    assert find_secret(v, "passport number") == .Some(0)
+    assert find_secret(v, "mum passport") == .Some(1)
+    assert find_secret(v, "number") == .None
+    assert find_secret(v, "") == .None && find_secret(v, "bank") == .None
+}
+
+test "secrets are never offered to a model" {
+    for s in ["my passport number is A1", "the password is x", "note my PIN is 1234"] { assert sounds_private(s) }
+    assert !sounds_private("buy milk tomorrow")
+}
+
+test "wi-fi is wifi" {
+    let all = [Secret { name: "wifi", value: "x" }, Secret { name: "Passport number", value: "y" }]
+    for said in ["Wi-Fi", "wi fi", "wifi password", "WIFI"] { assert find_secret([all[0].clone(), all[1].clone()], said) == .Some(0) }
+    assert find_secret([all[0].clone(), all[1].clone()], "bank").is_none()
+}
