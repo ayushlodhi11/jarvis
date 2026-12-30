@@ -71,6 +71,16 @@ extern service Mac {
     fn read_file(path: [u8], mut out: [u8], mut size: u64) -> u64 = "nos_read_file"
     /// All or nothing: a crash never leaves half a file.
     fn write_file(path: [u8], text: [u8]) -> u64 = "nos_write_file"
+    /// Lets the person pick: 0 a folder, 1 a backup file, 2 one of Private. Its path, or nothing.
+    fn backup_pick(file: u64, mut out: [u8]) -> u64 = "nos_backup_pick"
+    /// Asks for a recovery password, which stays in the Mac layer. 0 done, 1 cancelled, 2 failed.
+    fn backup_password(kind: u64) -> u64 = "nos_backup_password"
+    /// Locks the text and writes it. 0 done, 1 the folder is gone, 2 no key on this Mac, 3 failed.
+    fn backup_write(folder: [u8], day: [u8], text: [u8], private_one: u64) -> u64 = "nos_backup_write"
+    /// 0 opened, 1 not a backup, 2 wrong password or damaged.
+    fn backup_read(path: [u8], mut out: [u8], mut size: u64) -> u64 = "nos_backup_read"
+    fn backup_close() = "nos_backup_close"
+    fn backup_forget() = "nos_backup_forget"
     /// Days since 1 January 1970, on this Mac's clock.
     fn today() -> i64 = "nos_today"
     /// Picks a menu row, as a click would. For `--say` runs.
@@ -137,6 +147,8 @@ priv struct App {
     typed: str = ""
     /// They pressed a key to send this one question.
     sure: bool = false
+    /// When the daily backup last tried.
+    backup_tried_ms: u64 = 0
     report: str = ""
     facts: str = ""
     nudge_checked_ms: u64 = 0
@@ -397,6 +409,200 @@ priv fn set_keys(mut a: App, name: str, said: str) needs { Mac } {
 }
 
 
+/// Every hour of trying is enough: a folder that is away comes back by itself.
+priv const TRY_AGAIN_MS: u64 = 3600000
+
+priv fn picked(kind: u64) -> str needs { Mac } {
+    Mac.hide()
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n = Mac.backup_pick(kind, mut buf.items.slice_mut(0, BUF))
+    to_text(buf, n)
+}
+
+priv fn write_backup(folder: str, text: str, private_one: bool) -> u64 needs { Mac } {
+    let f = std.bytes.of_str(folder)
+    let d = std.bytes.of_str(iso_day(Mac.today()))
+    let t = std.bytes.of_str(text)
+    Mac.backup_write(f.view_of(), d.view_of(), t.view_of(), if private_one { 1 } else { 0 })
+}
+
+/// 0 done, 1 the folder is gone, 2 no key here, 3 could not write, 4 a file could not be read, 5 not set up.
+priv fn backup_now(a: App) -> u64 needs { Mac } {
+    let folder = setting(settings(a), "backup")
+    if folder.len() == 0 { return 5 }
+    let parts: Vec<str> = Vec.new()
+    for name in KEPT {
+        match load(path_of(a, name)) {
+            .Some(t) => parts.push(t)
+            .None => return 4
+        }
+    }
+    let r = match pack("things", parts) {
+        .Some(t) => write_backup(folder, t, false)
+        .None => 4
+    }
+    if r == 0 { let _ = set(a, "backed up", iso_day(Mac.today())) }
+    r
+}
+
+priv fn backup_words(a: App, r: u64) -> str needs { Mac } {
+    let folder = setting(settings(a), "backup")
+    if r == 0 { return "Backed up to\n${folder}\nPrivate is not in it: say \"back up private\"." }
+    if r == 1 { return "I can't find the backup folder:\n${folder}\nTo pick another, say \"set up backup\"." }
+    if r == 2 { return "This Mac has no recovery password yet. Say \"set up backup\"." }
+    if r == 4 { return "I could not read one of my files, so I made no backup." }
+    if r == 5 { return "Backup is off. Say \"set up backup\" and pick a folder." }
+    "I could not write the backup to\n${folder}"
+}
+
+priv fn backup_set(mut a: App) needs { Mac } {
+    let folder = picked(0)
+    if folder.len() == 0 {
+        say("Nothing changed.", false)
+        return
+    }
+    let r = Mac.backup_password(1)
+    if r != 0 || folder.contains("\n") || folder.contains("\t") {
+        say(if r == 1 { "Nothing changed." } else { "I could not set that up." }, false)
+        return
+    }
+    if !set(a, "backup", folder) {
+        say("I could not save that.", false)
+        return
+    }
+    let done = backup_now(a)
+    say(if done == 0 { "${backup_words(a, 0)}\nFrom now on I do this once a day." } else { backup_words(a, done) }, false)
+    time_to_read(mut a.s, 200)
+}
+
+priv fn backup_state(mut a: App) needs { Mac } {
+    let all = settings(a)
+    let folder = setting(all, "backup")
+    if folder.len() == 0 {
+        a.rows = [MenuRow { name: "Set up backup", hint: "pick a folder", run: "set up backup" }, MenuRow { name: "Restore from a backup file", run: "restore" }]
+    } else {
+        a.rows = [MenuRow { name: "Back up now", hint: "last: ${setting(all, "backed up")}", run: "back up now" }, MenuRow { name: "Back up Private", hint: "own password", run: "back up private" }, MenuRow { name: "Restore from a backup file", run: "restore" }, MenuRow { name: "Restore Private", run: "restore private" }, MenuRow { name: "Change the folder or password", run: "set up backup" }, MenuRow { name: "Turn off backup", run: "turn off backup" }]
+    }
+    a.typed = ""
+    put_menu(a, if folder.len() == 0 { "Backup is off" } else { "Locked backup in ${folder}" }, "", 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+/// Picks a file, asks for its password and opens it.
+priv fn open_backup(kind: str) -> Option<Vec<str>> needs { Mac } {
+    let path = picked(if kind == "private" { 2 } else { 1 })
+    if path.len() == 0 || Mac.backup_password(0) != 0 {
+        Mac.backup_close()
+        say("Nothing changed.", false)
+        return .None
+    }
+    say("Opening the backup…", false)
+    let buf: Vec<u8> = Vec.filled(FILE_MAX * 5, 0u8)
+    let n: u64 = 0
+    let p = std.bytes.of_str(path)
+    let r = Mac.backup_read(p.view_of(), mut buf.items.slice_mut(0, FILE_MAX * 5), mut n)
+    if r != 0 {
+        say(if r == 1 { "That is not a NudgeOS backup. Nothing changed." } else { "Wrong password, or the file is damaged. Nothing changed." }, false)
+        return .None
+    }
+    let text = std.text.from_utf8_slice(buf.view_of()[0..n]) catch {
+        std.Malformed { .. } => {
+            say("That backup is damaged. Nothing changed.", false)
+            return .None
+        }
+    }
+    let got = unpack(text, kind)
+    if got.is_none() { say(if kind == "private" { "That backup does not hold Private. Nothing changed." } else { "That is a backup of Private. Say \"restore private\"." }, false) }
+    got
+}
+
+priv fn restore(mut a: App) needs { Mac } {
+    let folder = setting(settings(a), "backup")
+    let last = setting(settings(a), "backed up")
+    match open_backup("things") {
+        .None => ()
+        .Some(parts) => {
+            if parts.len() != KEPT.len() || read_tasks(parts[0]).is_none() {
+                say("That backup is damaged. Nothing changed.", false)
+                return
+            }
+            // First every old file is kept, then the new ones go in.
+            for name in KEPT {
+                let ok = match load(path_of(a, name)) {
+                    .Some(old) => save(path_of(a, "${name}.before-restore"), old)
+                    .None => false
+                }
+                if !ok {
+                    say("I could not keep a copy of what is here, so I changed nothing.", false)
+                    return
+                }
+            }
+            let ok = true
+            for i in 0..KEPT.len() {
+                // This Mac keeps its own backup folder.
+                let t = if KEPT[i] == "settings.txt" { with_setting(with_setting(parts[i], "backup", folder), "backed up", last) } else { parts[i].clone() }
+                if !save(path_of(a, KEPT[i]), t) { ok = false }
+            }
+            a.after = ""
+            say(if ok { "Restored: tasks, settings, learned words and accounts.\nRestart me from the menu bar icon to use your own shortcuts.\nWhat was here is kept beside them, ending in .before-restore." } else { "Some files could not be written. The old ones end in .before-restore." }, false)
+            time_to_read(mut a.s, 260)
+        }
+    }
+}
+
+priv fn private_backup(a: App, list: Vec<Secret>) needs { Mac } {
+    let folder = setting(settings(a), "backup")
+    if folder.len() == 0 {
+        say("Say \"set up backup\" first, so I know the folder.", false)
+        return
+    }
+    if list.len() == 0 {
+        say("Private is empty, so there is nothing to back up.", false)
+        return
+    }
+    Mac.hide()
+    let asked = Mac.backup_password(2)
+    let r = if asked != 0 { 9 } else {
+        match pack("private", [write_secrets(list)]) {
+            .Some(t) => write_backup(folder, t, true)
+            .None => 3
+        }
+    }
+    Mac.backup_close()
+    say(if r == 9 { "Nothing changed." } else if r == 0 { "Private is backed up, locked with its own password.\nDo it again after you change something in Private." } else { "I could not write the backup to\n${folder}" }, false)
+}
+
+priv fn private_restore(a: App, list: Vec<Secret>) needs { Mac } {
+    match open_backup("private") {
+        .None => ()
+        .Some(parts) => match read_secrets(if parts.len() == 1 { parts[0].clone() } else { "broken" }) {
+            .None => say("That backup is damaged. Nothing changed.", false)
+            .Some(saved) => {
+                let before = list.len()
+                let all = merge_secrets(list, saved)
+                let t = std.bytes.of_str(write_secrets(all))
+                say(if Mac.private_save(t.view_of()) == 0 { "Restored ${all.len() - before} to Private. What was already here stayed as it is." } else { "I could not save that. Nothing changed." }, false)
+            }
+        }
+    }
+}
+
+/// Once a day, quietly. A failure is told once a day too, and only when nothing is on screen.
+priv fn maybe_back_up(mut a: App) needs { Mac } {
+    let now = Mac.now_ms()
+    if a.s.phase != Phase.Idle || now < a.backup_tried_ms + TRY_AGAIN_MS { return }
+    a.backup_tried_ms = now
+    let all = settings(a)
+    let day = iso_day(Mac.today())
+    if setting(all, "backup").len() == 0 || setting(all, "backed up") == day { return }
+    let r = backup_now(a)
+    if r == 0 || setting(all, "backup told") == day || Mac.there() != 1 { return }
+    if set(a, "backup told", day) && may_interrupt(mut a.s, Mac.now_ms()) {
+        say(backup_words(a, r), false)
+        time_to_read(mut a.s, 160)
+    }
+}
+
 priv fn login(mut a: App, site: str) needs { Mac } {
     say("Asking your password app…", false)
     if run_tool(mut a, Job.Code, "op", ["item", "get", "--otp", "--", site.replace(SPLIT, " ")], "", "") { return }
@@ -424,6 +630,8 @@ priv fn private_wish(mut a: App, rest: str) needs { Mac } {
         .Copy => "copy something from Private"
         .Save => "save something in Private"
         .Delete => "delete something from Private for good"
+        .Backup => "back up Private"
+        .Restore => "restore Private from a backup"
         .Unclear => ""
     }
     a.wish = w
@@ -457,6 +665,14 @@ priv fn private_do(mut a: App) needs { Mac } {
 }
 
 priv fn private_step(mut a: App, w: PrivateAsk, mut list: Vec<Secret>) needs { Mac } {
+    if w.verb == PrivateVerb.Backup {
+        private_backup(a, list)
+        return
+    }
+    if w.verb == PrivateVerb.Restore {
+        private_restore(a, list)
+        return
+    }
     if w.verb == PrivateVerb.List {
         let b = std.bytes.of_str(secret_names(list))
         Mac.show_private(b.view_of())
@@ -613,6 +829,20 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
         .Add(words) => add_task(mut a, words)
         .Done(words) => finish_task(mut a, words)
         .Undo => undo(mut a)
+        .Backup(how) => {
+            if how == "set" {
+                backup_set(mut a)
+            } else if how == "now" {
+                say(backup_words(a, backup_now(a)), false)
+            } else if how == "off" {
+                Mac.backup_forget()
+                say(if set(a, "backup", "") { "Backup is off. The files already made stay where they are." } else { "I could not save that." }, false)
+            } else if how == "restore" {
+                restore(mut a)
+            } else {
+                backup_state(mut a)
+            }
+        }
         .Question(who, q) => question(mut a, who, q)
         .Answerer(who) => say(if set(a, "ask", who) { "From now on, ${who_name(who)} answers when you say \"ask\"." } else { "I could not save that." }, false)
         .Private(rest) => private_wish(mut a, rest)
@@ -1206,6 +1436,7 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
         let act = step(mut a.s, event_of(code), Mac.now_ms())
         perform(act, mut a)
         maybe_nudge(mut a)
+        maybe_back_up(mut a)
         if a.worked_ms > 0 && a.s.phase != Phase.Working && Mac.now_ms() - a.worked_ms > REST_MS {
             a.worked_ms = 0
             Mac.rest()

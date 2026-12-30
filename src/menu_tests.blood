@@ -6,7 +6,7 @@ priv fn first(typed: str) -> str {
 }
 
 test "the menu searches" {
-    assert menu_rows("", Ask.Words, "", 20820).len() == 12
+    assert menu_rows("", Ask.Words, "", 20820).len() == 13
     assert first("fit") == "My fitness" && first("todo") == "My tasks" && first("otp") == "Login codes" && first("tok") == "AI usage"
     assert first("latest python version") == "Ask your Mac: latest python version"
     assert first("buy milk tomorrow") == "Add a task: Buy milk (tomorrow)"

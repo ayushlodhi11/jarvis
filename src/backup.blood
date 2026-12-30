@@ -1,0 +1,39 @@
+/// What goes into a backup, as one text. The Mac layer locks it before it leaves; this file never sees a password.
+namespace nudgeos
+
+priv const PART: str = "\u{1e}"
+
+/// The files a person made. Private travels in its own file.
+pub const KEPT: [str; 4] = ["tasks.txt", "settings.txt", "phrases.txt", "accounts.txt"]
+
+/// None when a part holds the mark that splits them: better no backup than a broken one.
+pub fn pack(kind: str, parts: Vec<str>) -> Option<str> {
+    let out = "NudgeOS 1 ${kind}"
+    for i in 0..parts.len() {
+        if parts[i].contains(PART) { return .None }
+        out.push(PART)
+        out.push(parts[i])
+    }
+    .Some(out)
+}
+
+/// The parts, when this is a backup of that kind.
+pub fn unpack(text: str, kind: str) -> Option<Vec<str>> {
+    let p = text.split(PART)
+    if p[0] != "NudgeOS 1 ${kind}" { return .None }
+    let out: Vec<str> = Vec.new()
+    for i in 1..p.len() { out.push(p[i].clone()) }
+    .Some(out)
+}
+
+/// What is here stays; from the backup comes only what is missing.
+pub fn merge_secrets(here: Vec<Secret>, saved: Vec<Secret>) -> Vec<Secret> {
+    let out: Vec<Secret> = Vec.new()
+    for i in 0..here.len() { out.push(Secret { name: here[i].name.clone(), value: here[i].value.clone() }) }
+    for i in 0..saved.len() {
+        let known = false
+        for j in 0..out.len() { if squash(out[j].name) == squash(saved[i].name) { known = true } }
+        if !known { out.push(Secret { name: saved[i].name.clone(), value: saved[i].value.clone() }) }
+    }
+    out
+}

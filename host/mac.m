@@ -63,6 +63,12 @@ uint64_t nos_private_open(uint8_t *out, size_t cap, uint64_t *size);
 uint64_t nos_private_save(const uint8_t *text, size_t n);
 void nos_private_close(void);
 void nos_show_private(const uint8_t *text, size_t n);
+uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap);
+uint64_t nos_backup_password(uint64_t kind);
+uint64_t nos_backup_write(const uint8_t *folder, size_t fn, const uint8_t *day, size_t dn, const uint8_t *text, size_t n, uint64_t private_one);
+uint64_t nos_backup_read(const uint8_t *path, size_t pn, uint8_t *out, size_t cap, uint64_t *size);
+void nos_backup_close(void);
+void nos_backup_forget(void);
 uint64_t nos_there(void);
 uint64_t nos_type(const uint8_t *text, size_t n);
 void nos_test_pick(uint64_t row, const uint8_t *text, size_t n);
@@ -1642,4 +1648,181 @@ uint64_t nos_private_save(const uint8_t *text, size_t n) {
 void nos_private_close(void) {
     opened = false;
     memset_s(keys, sizeof keys, 0, sizeof keys);
+}
+
+// ---- backup: locked on this Mac first, then written to a folder the person chose. No server.
+//
+// A backup file is "NOSB", 16 bytes salt, 16 bytes IV, AES-256-CBC, then HMAC-SHA256 over all of it. Both keys come
+// from the recovery password with PBKDF2 (600,000 rounds). The password never leaves this part and is never stored.
+// The everyday backup keeps its keys in the Keychain, so it can run by itself. Private never does: it asks each time.
+
+static const uint8_t BMAGIC[4] = {'N', 'O', 'S', 'B'};
+static uint8_t bkeys[64], bsalt[16];
+static NSMutableData *bword; // typed a moment ago
+
+static void word_forget(void) {
+    if (bword) memset_s(bword.mutableBytes, bword.length, 0, bword.length);
+    bword = nil;
+}
+
+void nos_backup_close(void) {
+    word_forget();
+    memset_s(bkeys, sizeof bkeys, 0, sizeof bkeys);
+}
+
+static bool bderive(void) {
+    return bword.length && CCKeyDerivationPBKDF(kCCPBKDF2, bword.bytes, bword.length, bsalt, sizeof bsalt, kCCPRFHmacAlgSHA256, 600000, bkeys, sizeof bkeys) == kCCSuccess;
+}
+
+static NSDictionary *bitem(void) {
+    return @{(id)kSecClass: (id)kSecClassGenericPassword, (id)kSecAttrService: @"NudgeOS Backup", (id)kSecAttrAccount: @"key"};
+}
+static NSData *btest; // stands in for the Keychain in test runs
+
+static bool bstore(void) {
+    NSMutableData *d = [NSMutableData dataWithBytes:bsalt length:sizeof bsalt];
+    [d appendBytes:bkeys length:sizeof bkeys];
+    if (test_board) { btest = d; return true; }
+    SecItemDelete((CFDictionaryRef)bitem());
+    NSMutableDictionary *add = [bitem() mutableCopy];
+    add[(id)kSecValueData] = d;
+    add[(id)kSecAttrLabel] = @"NudgeOS Backup";
+    return SecItemAdd((CFDictionaryRef)add, NULL) == errSecSuccess;
+}
+
+static bool bload(void) {
+    NSData *d = btest;
+    if (!test_board) {
+        NSMutableDictionary *ask = [bitem() mutableCopy];
+        ask[(id)kSecReturnData] = @YES;
+        CFTypeRef got = NULL;
+        if (SecItemCopyMatching((CFDictionaryRef)ask, &got) != errSecSuccess) return false;
+        d = CFBridgingRelease(got);
+    }
+    if (d.length != sizeof bsalt + sizeof bkeys) return false;
+    memcpy(bsalt, d.bytes, sizeof bsalt);
+    memcpy(bkeys, (const uint8_t *)d.bytes + sizeof bsalt, sizeof bkeys);
+    return true;
+}
+
+void nos_backup_forget(void) {
+    btest = nil;
+    if (!test_board) SecItemDelete((CFDictionaryRef)bitem());
+}
+
+uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap) {
+    if (test_board) {
+        NSString *dir = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_BACKUP"];
+        if (!file || !dir) return give(dir ?: @"", out, cap);
+        for (NSString *n in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
+            if ([n hasPrefix:file == 2 ? @"NudgeOS private " : @"NudgeOS 2"]) return give([dir stringByAppendingPathComponent:n], out, cap);
+        return 0;
+    }
+    NSOpenPanel *p = [NSOpenPanel openPanel];
+    p.canChooseFiles = file != 0;
+    p.canChooseDirectories = file == 0;
+    p.canCreateDirectories = file == 0;
+    p.message = file ? @"Pick the NudgeOS backup file." : @"Where should the locked backup go? A Google Drive or iCloud Drive folder keeps it safe if this Mac is lost.";
+    p.prompt = file ? @"Restore" : @"Back up here";
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([p runModal] != NSModalResponseOK || !p.URL.path) return 0;
+    return give(p.URL.path, out, cap);
+}
+
+// kind 0 opens a backup; 1 makes the everyday password and stores its keys; 2 makes one for Private.
+// 0 done, 1 cancelled, 2 could not.
+uint64_t nos_backup_password(uint64_t kind) {
+    word_forget();
+    NSString *word = nil;
+    if (!NSApp.mainMenu && !test_board) {
+        // An app without a Dock icon has no menus, and then ⌘V from a password app does nothing.
+        NSMenu *bar = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+        [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+        [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+        [bar addItem:[NSMenuItem new]];
+        bar.itemArray[0].submenu = edit;
+        NSApp.mainMenu = bar;
+    }
+    if (test_board) word = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_PASSWORD"] ?: @"";
+    NSString *more = kind ? @"At least 12 characters. Write it down somewhere safe: without it nobody can open the backup, not even you." : @"The recovery password you chose for this backup.";
+    while (!word) {
+        NSAlert *a = [NSAlert new];
+        a.messageText = kind == 1 ? @"Choose a recovery password" : kind == 2 ? @"Choose a recovery password for Private" : @"Recovery password";
+        a.informativeText = more;
+        [a addButtonWithTitle:kind ? @"Back up" : @"Restore"];
+        [a addButtonWithTitle:@"Cancel"];
+        NSSecureTextField *one = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, kind ? 32 : 0, 260, 24)];
+        NSSecureTextField *two = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+        one.placeholderString = @"Password";
+        two.placeholderString = @"Again";
+        NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 260, kind ? 56 : 24)];
+        [v addSubview:one];
+        if (kind) { [v addSubview:two]; one.nextKeyView = two; }
+        a.accessoryView = v;
+        a.window.initialFirstResponder = one;
+        [NSApp activateIgnoringOtherApps:YES];
+        if ([a runModal] != NSAlertFirstButtonReturn) return 1;
+        if (kind && one.stringValue.length < 12) { more = @"That is too short. Use at least 12 characters, such as four words in a row."; continue; }
+        if (kind && ![one.stringValue isEqualToString:two.stringValue]) { more = @"The two did not match. Type it twice."; continue; }
+        word = one.stringValue;
+    }
+    if (!word.length) return 1;
+    bword = [[word dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    if (!kind) return 0;
+    if (SecRandomCopyBytes(kSecRandomDefault, sizeof bsalt, bsalt) != errSecSuccess || !bderive()) return 2;
+    word_forget();
+    return kind == 1 && !bstore() ? 2 : 0;
+}
+
+// 0 written, 1 the folder is gone, 2 no key on this Mac, 3 could not write.
+uint64_t nos_backup_write(const uint8_t *folder, size_t fn, const uint8_t *day, size_t dn, const uint8_t *text, size_t n, uint64_t private_one) {
+    NSString *dir = str(folder, fn);
+    BOOL is_dir = NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm fileExistsAtPath:dir isDirectory:&is_dir] || !is_dir) return 1;
+    if (!private_one && !bload()) return 2;
+    NSMutableData *d = [NSMutableData dataWithBytes:BMAGIC length:4];
+    uint8_t iv[kCCBlockSizeAES128], seal[SEAL];
+    if (SecRandomCopyBytes(kSecRandomDefault, sizeof iv, iv) != errSecSuccess) return 3;
+    [d appendBytes:bsalt length:sizeof bsalt];
+    [d appendBytes:iv length:sizeof iv];
+    size_t head = d.length, got = 0;
+    [d increaseLengthBy:n + kCCBlockSizeAES128];
+    if (CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding, bkeys, 32, iv, text, n, (uint8_t *)d.mutableBytes + head, d.length - head, &got) != kCCSuccess) return 3;
+    d.length = head + got;
+    CCHmac(kCCHmacAlgSHA256, bkeys + 32, 32, d.bytes, d.length, seal);
+    [d appendBytes:seal length:sizeof seal];
+    // The salt names this Mac's own backups, so two Macs can share a folder.
+    NSString *mine = [NSString stringWithFormat:@" %02x%02x%02x%02x.nudgeosbackup", bsalt[0], bsalt[1], bsalt[2], bsalt[3]];
+    NSString *lead = private_one ? @"NudgeOS private " : @"NudgeOS ";
+    NSData *p = [[dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@%@%@", lead, str(day, dn), mine]] dataUsingEncoding:NSUTF8StringEncoding];
+    nos_backup_close();
+    if (nos_write_file(p.bytes, p.length, d.bytes, d.length)) return 3;
+    if (private_one) return 0;
+    // Keeps this Mac's newest 14 and touches nothing else.
+    NSMutableArray<NSString *> *old = [NSMutableArray array];
+    for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) if ([f hasPrefix:@"NudgeOS 2"] && [f hasSuffix:mine] && f.length == 8 + 10 + mine.length) [old addObject:f];
+    [old sortUsingSelector:@selector(compare:)];
+    for (NSUInteger i = 0; i + 14 < old.count; i++) [fm removeItemAtPath:[dir stringByAppendingPathComponent:old[i]] error:nil];
+    return 0;
+}
+
+// Uses the password typed just before. 0 opened, 1 not a backup or too big, 2 wrong password or damaged.
+uint64_t nos_backup_read(const uint8_t *path, size_t pn, uint8_t *out, size_t cap, uint64_t *size) {
+    *size = 0;
+    NSData *d = [NSData dataWithContentsOfFile:str(path, pn)];
+    const uint8_t *b = d.bytes;
+    size_t head = 4 + sizeof bsalt + kCCBlockSizeAES128, got = 0;
+    if (d.length < head + kCCBlockSizeAES128 + SEAL || d.length > cap || memcmp(b, BMAGIC, 4)) { nos_backup_close(); return 1; }
+    memcpy(bsalt, b + 4, sizeof bsalt);
+    size_t body = d.length - SEAL;
+    uint8_t seal[SEAL];
+    bool ok = bderive();
+    if (ok) {
+        CCHmac(kCCHmacAlgSHA256, bkeys + 32, 32, b, body, seal);
+        ok = !timingsafe_bcmp(seal, b + body, SEAL) && CCCrypt(kCCDecrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding, bkeys, 32, b + 4 + sizeof bsalt, b + head, body - head, out, cap, &got) == kCCSuccess;
+    }
+    nos_backup_close();
+    *size = ok ? got : 0;
+    return ok ? 0 : 2;
 }

@@ -6,7 +6,7 @@ namespace nudgeos
 @derive(Eq)
 pub struct MenuRow { name: str, hint: str = "", run: str }
 
-priv const FEATURES: [[str; 4]; 12] = [
+priv const FEATURES: [[str; 4]; 13] = [
     ["Fix my text", "select it, press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
     ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
     ["My tasks", "{tasks}   \"what's next?\"", "what's next", "todo to-do list next"],
@@ -18,6 +18,7 @@ priv const FEATURES: [[str; 4]; 12] = [
     ["Private: IDs and secrets", "\"private, passport number\"", "private ", "password kyc wifi card vault"],
     ["Login codes", "\"code for GitHub\"", "code for ", "otp totp 2fa"],
     ["Morning nudge", "\"turn off the morning nudge\"", "morning nudge", "move meditate health"],
+    ["Backup", "\"set up backup\"  \"restore\"", "backup", "drive icloud save copy recovery back up"],
     ["Help", "\"what can you do?\"", "help", "shortcuts guide keys settings"],
 ]
 
@@ -53,6 +54,7 @@ priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
         .Done(t) => if t.len() > 0 { "Finish: ${t}" } else { "" }
         .Question(who, q) => ask_line(if who.len() > 0 { who } else { usual.clone() }, q)
         .Code(site) => "Login code for ${site}"
+        .Backup(how) => if how == "set" { "Choose where the backup goes" } else if how == "now" { "Back up now" } else if how == "off" { "Turn off the backup" } else if how == "restore" { "Restore from a backup file" } else { "Backup" }
         .Undo => "Undo the last change to my tasks"
         .CopyLast => "Copy the last answer"
         .SetKeys(name, keys) => "Shortcut for ${name}: ${keys}"

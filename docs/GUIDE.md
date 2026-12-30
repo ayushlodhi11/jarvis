@@ -136,7 +136,7 @@ For IDs, Wi-Fi passwords and other things nobody else should see.
 | "private delete wifi" | needs the full name |
 | "private" | lists the names |
 
-Every opening needs your fingerprint or Mac password. The file is encrypted, and its key is locked to this Mac's chip. **A copy of the file cannot be opened on another Mac, and there is no backup yet, so keep the original somewhere else too.**
+Every opening needs your fingerprint or Mac password. The file is encrypted, and its key is locked to this Mac's chip. **A copy of that file cannot be opened on another Mac, so make a [backup](#backup).**
 
 ### The rest
 
@@ -148,6 +148,28 @@ Every opening needs your fingerprint or Mac password. The file is encrypted, and
 | "turn off the morning nudge" | stops the daily one (6 to 11 in the morning) |
 | "shortcut for tasks is control option J" | changes a shortcut |
 | "help" | everything above, in the app |
+
+### Backup
+
+There is no NudgeOS server. The backup is locked on your Mac, then saved as a file in a folder you pick. Pick a folder inside Google Drive, iCloud Drive or Dropbox and it is safe even if this Mac is lost.
+
+1. Say **"set up backup"** and pick the folder.
+2. Choose a recovery password of at least 12 characters and write it down. **Without it nobody can open the backup, not even you.**
+
+From then on it runs once a day by itself and keeps the last 14 days.
+
+| Say | Does |
+|---|---|
+| "backup" | shows the last backup, and everything you can do |
+| "back up now" | makes one right away |
+| "back up private" | asks for your finger and a second password, for Private only |
+| "restore" | pick a backup file, type its password |
+| "restore private" | adds what is missing; never changes what is here |
+| "turn off backup" | stops it; the files stay |
+
+In the everyday backup: tasks, settings, learned phrases and your accounts list. Private is never in it. After you change something in Private, say "back up private" again.
+
+**On a new Mac:** install NudgeOS, say "restore", then "restore private", then "set up backup".
 
 ---
 
@@ -228,6 +250,17 @@ Do this, and you should see that. Use made-up details.
 | 30 | Say "shortcut for tasks is control option J", press ⌃⌥J | your tasks |
 | 31 | Say "help", press → | all the pages |
 
+### Backup
+
+| # | Do this | You should see |
+|---|---|---|
+| 32 | Say "set up backup", pick a folder, choose a password | "Backed up to…", and a file `NudgeOS <date> ….nudgeosbackup` in that folder |
+| 33 | Add a task, say "back up now", then "done with" that task | the task is gone |
+| 34 | Say "restore", pick the file, type the password | the task is back |
+| 35 | Do 34 with a wrong password | "Wrong password", nothing changed |
+| 36 | Say "back up private" | your finger, a second password, then "Private is backed up" |
+| 37 | Delete one thing from Private, say "restore private" | it is back |
+
 ### For developers
 
 ```bash
@@ -256,7 +289,7 @@ All in `~/Library/Application Support/NudgeOS`:
 
 The speech model is in `~/Library/Application Support/hex/models`, shared with [Hex](https://github.com/anomalyco/hex) if you use it.
 
-**To remove NudgeOS:** quit it from its menu bar icon, delete the app and that folder, and delete "NudgeOS Private" in Keychain Access. This also deletes what you saved in Private.
+**To remove NudgeOS:** quit it from its menu bar icon, delete the app and that folder, and delete "NudgeOS Private" and "NudgeOS Backup" in Keychain Access. This also deletes what you saved in Private.
 
 ---
 

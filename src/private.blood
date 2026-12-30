@@ -3,7 +3,7 @@
 namespace nudgeos
 
 @derive(Copy, Eq)
-pub enum PrivateVerb { List, Show, Copy, Save, Delete, Unclear }
+pub enum PrivateVerb { List, Show, Copy, Save, Delete, Backup, Restore, Unclear }
 
 @derive(Eq)
 pub struct PrivateAsk {
@@ -20,6 +20,8 @@ pub fn private_ask(rest: str) -> PrivateAsk {
     let s: str = rest.trim()
     let low = std.text.ascii_lower_str(s)
     if low.len() == 0 || low == "list" || low == "things" { return PrivateAsk { verb: PrivateVerb.List } }
+    if bare(low) == "backup" || bare(low) == "back up" { return PrivateAsk { verb: PrivateVerb.Backup } }
+    if bare(low) == "restore" { return PrivateAsk { verb: PrivateVerb.Restore } }
     for lead in ["save ", "add "] {
         if !low.starts_with(lead) { continue }
         let body = s[lead.len()..s.len()].clone()

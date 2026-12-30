@@ -33,6 +33,8 @@ pub enum Ask {
     SetKeys(str, str)
     Nudge
     NudgeSet(bool)
+    /// "set", "now", "off", "restore" or "" for how it stands.
+    Backup(str)
     /// The login code for this site.
     Code(str)
 }
@@ -129,6 +131,13 @@ pub fn understand(heard: str) -> Ask {
     for what in ["what's next", "whats next", "what is next", "next task", "my tasks", "my task", "show my tasks", "show tasks", "list my tasks", "show my task", "what are my tasks", "my to do list", "my to-do list", "my to dos", "my to-dos", "show my to do list", "tasks", "show me my tasks", "my list", "show my list", "what is on my list", "what's on my list", "whats on my list", "to do", "todo", "todos", "to dos", "what should i do next", "what do i do next"] {
         if cmd == what { return Ask.List }
     }
+    for what in ["backup", "my backup", "backup status", "show backup"] { if cmd == what { return Ask.Backup("") } }
+    for what in ["set up backup", "set up my backup", "setup backup", "change backup folder", "turn on backup"] { if cmd == what { return Ask.Backup("set") } }
+    for what in ["back up now", "backup now", "back up", "back up my things"] { if cmd == what { return Ask.Backup("now") } }
+    for what in ["turn off backup", "stop backup", "turn off the backup"] { if cmd == what { return Ask.Backup("off") } }
+    for what in ["restore", "restore backup", "restore my backup", "restore from backup"] { if cmd == what { return Ask.Backup("restore") } }
+    for what in ["back up private", "backup private", "back up my private"] { if cmd == what { return Ask.Private("backup") } }
+    if cmd == "restore private" || cmd == "restore my private" { return Ask.Private("restore") }
     if cmd == "undo" || cmd == "undo that" { return Ask.Undo }
     // Kept exactly as typed: a password may end in a dot.
     let raw: str = heard.trim()
