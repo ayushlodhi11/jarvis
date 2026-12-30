@@ -8,6 +8,23 @@ pub enum Care { Free, AskFirst, Nobody }
 priv fn is_num(b: u8) -> bool { b >= 48 && b <= 57 }
 priv fn is_letter(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) }
 
+/// 192.168.1.20
+priv fn is_address(w: str) -> bool {
+    let p = w.split(".")
+    if p.len() != 4 { return false }
+    for i in 0..4 {
+        if p[i].len() == 0 || p[i].len() > 3 { return false }
+        for k in 0..p[i].len() { if !is_num(p[i].byte(k)) { return false } }
+    }
+    true
+}
+
+priv fn without_addresses(s: str) -> str {
+    let out = ""
+    for w in s.split(" ") { if !is_address(bare(w)) { out.push("${w} ") } else { out.push("address ") } }
+    out
+}
+
 /// So many digits or more, with only spaces, dots and dashes between: a card, a phone, an ID. Two years pass.
 priv fn long_digits(s: str, least: u64) -> bool {
     let run = ""
@@ -64,7 +81,7 @@ priv fn plain_words(s: str) -> Vec<str> {
 
 /// Cards, IDs, keys and logins that show by their shape alone.
 pub fn has_id(said: str) -> bool {
-    if long_digits(said, 12) { return true }
+    if long_digits(without_addresses(said), 12) { return true }
     let low = std.text.ascii_lower_str(said)
     for mark in ["ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "npm_", "hf_", "shpat_", "xoxb-", "xoxp-", "akia", "aiza", "sk-ant-", "sk-proj-", "sk_live_"] { if after_mark(low, mark) >= 8 { return true } }
     if after_mark(low, "eyj") >= 24 || after_mark(" ${low}", " sk-") >= 16 || low.contains("-----begin") { return true }
@@ -120,7 +137,7 @@ priv fn is_keylike(w: str) -> bool {
 pub fn care(q: str) -> Care {
     if has_id(q) || tells_secret(q) { return Care.Nobody }
     // A phone, a time stamp, an address: only the person knows.
-    if long_digits(q, 8) { return Care.AskFirst }
+    if long_digits(without_addresses(q), 8) { return Care.AskFirst }
     let own = false
     let named = false
     let maybe = false
