@@ -66,8 +66,8 @@ void nos_show_private(const uint8_t *text, size_t n);
 uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap);
 uint64_t nos_has_file(const uint8_t *path, size_t n);
 uint64_t nos_has_tool(const uint8_t *name, size_t n);
-uint64_t nos_fetch(const uint8_t *path, size_t n);
-uint64_t nos_fetch_state(void);
+uint64_t nos_fetch(uint64_t kind, const uint8_t *path, size_t n);
+uint64_t nos_fetch_state(uint64_t kind);
 static void fetch_stop(void);
 uint64_t nos_backup_password(uint64_t kind);
 uint64_t nos_backup_write(const uint8_t *folder, size_t fn, const uint8_t *day, size_t dn, const uint8_t *text, size_t n, uint64_t private_one);
@@ -717,7 +717,7 @@ static void send_to_engine(void) {
         if (copy && n >= MIN_SAMPLES && session) {
             struct transcribe_run_params rp;
             transcribe_run_params_init(&rp);
-            if (transcribe_run(session, copy, (int)n, &rp) == TRANSCRIBE_OK)
+            if (session && transcribe_run(session, copy, (int)n, &rp) == TRANSCRIBE_OK)
                 got = [NSString stringWithUTF8String:transcribe_full_text(session) ?: ""] ?: @"";
         }
         if (copy) { memset(copy, 0, n * sizeof(float)); free(copy); }
@@ -1352,8 +1352,16 @@ void nos_load_engine(const uint8_t *path, size_t n) {
         mp.backend = TRANSCRIBE_BACKEND_METAL;
         struct transcribe_session_params sp;
         transcribe_session_params_init(&sp);
-        bool ok = transcribe_model_load_file(p.fileSystemRepresentation, &mp, &model) == TRANSCRIBE_OK && model &&
-                  transcribe_session_init(model, &sp, &session) == TRANSCRIBE_OK && session;
+        // The one in use goes only when the new one works.
+        struct transcribe_model *m = NULL;
+        struct transcribe_session *s = NULL;
+        bool ok = transcribe_model_load_file(p.fileSystemRepresentation, &mp, &m) == TRANSCRIBE_OK && m &&
+                  transcribe_session_init(m, &sp, &s) == TRANSCRIBE_OK && s;
+        struct transcribe_model *old_m = ok ? model : m;
+        struct transcribe_session *old_s = ok ? session : s;
+        if (ok) { model = m; session = s; }
+        if (old_s) transcribe_session_free(old_s);
+        if (old_m) transcribe_model_free(old_m);
         post(ok ? EV_READY : EV_FAILED);
     });
 }
@@ -1719,6 +1727,7 @@ void nos_backup_forget(void) {
 uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap) {
     if (test_board) {
         NSString *dir = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_BACKUP"];
+        if (file == 3) return give(NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_PICK"] ?: @"", out, cap);
         if (!file || !dir) return give(dir ?: @"", out, cap);
         for (NSString *n in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
             if ([n hasPrefix:file == 2 ? @"NudgeOS private " : @"NudgeOS 2"]) return give([dir stringByAppendingPathComponent:n], out, cap);
@@ -1728,8 +1737,8 @@ uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap) {
     p.canChooseFiles = file != 0;
     p.canChooseDirectories = file == 0;
     p.canCreateDirectories = file == 0;
-    p.message = file ? @"Pick the NudgeOS backup file." : @"Where should the locked backup go? A Google Drive or iCloud Drive folder keeps it safe if this Mac is lost.";
-    p.prompt = file ? @"Restore" : @"Back up here";
+    p.message = file == 3 ? @"Pick a model file ending in .gguf. Use only files from people you trust." : file ? @"Pick the NudgeOS backup file." : @"Where should the locked backup go? A Google Drive or iCloud Drive folder keeps it safe if this Mac is lost.";
+    p.prompt = file == 3 ? @"Use this model" : file ? @"Restore" : @"Back up here";
     [NSApp activateIgnoringOtherApps:YES];
     if ([p runModal] != NSModalResponseOK || !p.URL.path) return 0;
     return give(p.URL.path, out, cap);
@@ -1833,28 +1842,33 @@ uint64_t nos_backup_read(const uint8_t *path, size_t pn, uint8_t *out, size_t ca
     return ok ? 0 : 2;
 }
 
-// ---- the local writing model, fetched only when the person picks it
+// ---- the two local models, fetched only when the person picks them
 
-static NSTask *fetching;
-static NSString *fetch_part;
-static uint64_t fetch_now; // 0 nothing, 1 to 100 per cent, 200 done, 201 no space, 202 failed
-#define FETCH_URL @"https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"
-#define FETCH_SHA @"00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
-#define FETCH_BYTES 2740000000ull
+// kind 0 is the writing model, 1 the speech model
+static NSTask *fetching[2];
+static NSString *fetch_part[2];
+static uint64_t fetch_now[2]; // 0 nothing, 1 to 100 per cent, 200 done, 201 no space, 202 failed
+static NSString *const FETCH_URL[2] = {
+    @"https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+    @"https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf"};
+static NSString *const FETCH_SHA[2] = {@"00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4", @"4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795"};
+static const unsigned long long FETCH_BYTES[2] = {2740000000ull, 731357568ull};
 
 uint64_t nos_has_file(const uint8_t *path, size_t n) { return [NSFileManager.defaultManager fileExistsAtPath:str(path, n)]; }
 uint64_t nos_has_tool(const uint8_t *name, size_t n) { return find_program(str(name, n)) != nil; }
 
-static void fetch_set(uint64_t s) {
+static void fetch_set(uint64_t kind, uint64_t s) {
     pthread_mutex_lock(&lock);
-    fetch_now = s;
+    fetch_now[kind] = s;
     pthread_mutex_unlock(&lock);
 }
 
 static void fetch_stop(void) {
     // The part stays: the next start goes on from there.
-    if (fetching.running) [fetching terminate];
-    fetching = nil;
+    for (int k = 0; k < 2; k++) {
+        if (fetching[k].running) [fetching[k] terminate];
+        fetching[k] = nil;
+    }
 }
 
 static NSString *file_sha(NSString *path) {
@@ -1862,9 +1876,9 @@ static NSString *file_sha(NSString *path) {
     if (!f) return nil;
     CC_SHA256_CTX c;
     CC_SHA256_Init(&c);
-    static uint8_t b[1 << 20];
+    NSMutableData *b = [NSMutableData dataWithLength:1 << 20];
     size_t n;
-    while ((n = fread(b, 1, sizeof b, f)) > 0) CC_SHA256_Update(&c, b, (CC_LONG)n);
+    while ((n = fread(b.mutableBytes, 1, b.length, f)) > 0) CC_SHA256_Update(&c, b.bytes, (CC_LONG)n);
     fclose(f);
     uint8_t d[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256_Final(d, &c);
@@ -1874,19 +1888,19 @@ static NSString *file_sha(NSString *path) {
 }
 
 // Starts, or goes on with, the download. 0 started, 1 already busy, 2 could not.
-uint64_t nos_fetch(const uint8_t *path, size_t n) {
-    if (fetching) return 1;
-    NSString *to = str(path, n), *part = [to stringByAppendingString:@".part"], *url = FETCH_URL, *sha = FETCH_SHA;
+uint64_t nos_fetch(uint64_t kind, const uint8_t *path, size_t n) {
+    if (kind > 1) return 2;
+    if (fetching[kind]) return 1;
+    NSString *to = str(path, n), *part = [to stringByAppendingString:@".part"], *url = FETCH_URL[kind], *sha = FETCH_SHA[kind];
     if (test_board) {
         NSDictionary *e = NSProcessInfo.processInfo.environment;
-        url = e[@"NUDGEOS_TEST_MODEL"] ?: @"file:///none";
-        sha = e[@"NUDGEOS_TEST_SHA"] ?: @"";
+        if (!e[@"NUDGEOS_TEST_REAL"]) { url = e[@"NUDGEOS_TEST_MODEL"] ?: @"file:///none"; sha = e[@"NUDGEOS_TEST_SHA"] ?: @""; }
     }
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = to.stringByDeletingLastPathComponent;
     if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) return 2;
     unsigned long long have = [[fm attributesOfItemAtPath:part error:nil] fileSize], room = [[fm attributesOfFileSystemForPath:dir error:nil][NSFileSystemFreeSize] unsignedLongLongValue];
-    if (room + have < FETCH_BYTES + 1000000000ull) { fetch_set(201); return 0; }
+    if (room + have < FETCH_BYTES[kind] + 1000000000ull) { fetch_set(kind, 201); return 0; }
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
     // -q: no settings file of the person changes what is fetched. A lost connection is tried again.
@@ -1895,9 +1909,9 @@ uint64_t nos_fetch(const uint8_t *path, size_t n) {
     t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
     t.standardError = NSFileHandle.fileHandleWithNullDevice;
     if (![t launchAndReturnError:nil]) return 2;
-    fetching = t;
-    fetch_part = part;
-    fetch_set(1);
+    fetching[kind] = t;
+    fetch_part[kind] = part;
+    fetch_set(kind, 1);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         [t waitUntilExit];
         if (t.terminationReason == NSTaskTerminationReasonUncaughtSignal) return; // stopped with the app
@@ -1909,20 +1923,20 @@ uint64_t nos_fetch(const uint8_t *path, size_t n) {
         } else if (t.terminationStatus == 0) {
             [fm removeItemAtPath:part error:nil]; // complete but wrong: never go on from it
         }
-        fetch_set(whole ? 200 : 202);
+        fetch_set(kind, whole ? 200 : 202);
     });
     return 0;
 }
 
 // An end is told once, and then it is 0 again.
-uint64_t nos_fetch_state(void) {
+uint64_t nos_fetch_state(uint64_t k) {
     pthread_mutex_lock(&lock);
-    uint64_t s = fetch_now;
-    if (s >= 200) fetch_now = 0;
+    uint64_t s = fetch_now[k];
+    if (s >= 200) fetch_now[k] = 0;
     pthread_mutex_unlock(&lock);
-    if (s >= 200) { fetching = nil; return s; }
+    if (s >= 200) { fetching[k] = nil; return s; }
     if (!s) return 0;
-    unsigned long long have = [[NSFileManager.defaultManager attributesOfItemAtPath:fetch_part error:nil] fileSize];
-    uint64_t p = have * 100 / FETCH_BYTES;
+    unsigned long long have = [[NSFileManager.defaultManager attributesOfItemAtPath:fetch_part[k] error:nil] fileSize];
+    uint64_t p = have * 100 / FETCH_BYTES[k];
     return p < 1 ? 1 : p > 99 ? 99 : p;
 }

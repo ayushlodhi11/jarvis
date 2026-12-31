@@ -18,13 +18,13 @@ Paste this in Terminal. Run it again any time to update.
 curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
 ```
 
-The first time it downloads 0.75 GB, nearly all of it the speech model. **The app is not checked by Apple (notarized) yet.** The script signs it with a certificate made on your Mac instead.
+It is a 20 MB download. The app asks about models when it opens. **The app is not checked by Apple (notarized) yet.** The script signs it with a certificate made on your Mac instead.
 
 **Or build it yourself:**
 
 1. Install Apple's Command Line Tools: `xcode-select --install`
 2. Get the code: `git clone https://github.com/ayushlodhi11/nudgeos.git && cd nudgeos`
-3. Get the parts: `scripts/get-parts.sh` (about 0.9 GB, once; every file is checked)
+3. Get the parts: `scripts/get-parts.sh` (about 0.2 GB, once; every file is checked)
 4. Build: `scripts/build.sh`
 5. Sign: `scripts/sign-local.sh ~/Library/Caches/nudgeos/build/NudgeOS.app`
 6. Copy `NudgeOS.app` from `~/Library/Caches/nudgeos/build` to Applications and open it.
@@ -33,23 +33,38 @@ NudgeOS has no window and no Dock icon. It waits for ⌃Space. Its small icon in
 
 **Why sign?** The script makes a certificate that lives only on your Mac. With it, macOS sees every new build as the same app and keeps your permissions.
 
-### Pick who fixes text and answers
+### Pick your models
 
-The first time NudgeOS opens, it asks. Say "choose AI" to change it any time.
+The first time NudgeOS opens, it asks two things. Everything works by typing until you pick, and you can change both later.
 
-<img src="pictures/choose.png" alt="Local model, Claude or Codex" width="560">
+**1. What turns your voice into words?** Later: type "choose speech model".
+
+<img src="pictures/speech.png" alt="Parakeet, your own speech model, or later" width="560">
+
+| Pick | Download | Good to know |
+|---|---|---|
+| Parakeet | 0.7 GB, once | English, fast. Already there if you use Hex |
+| Your own speech model | none | a `.gguf` file for [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), such as Whisper for other languages |
+| Later | none | you type, and talking and dictation wait |
+
+**2. Who fixes text and answers?** Later: "choose AI".
+
+<img src="pictures/choose.png" alt="Local model, Claude, Codex or your own model" width="560">
 
 | Pick | Download | Good to know |
 |---|---|---|
 | Local model on this Mac | 2.7 GB, once | private, works offline; needs about 4 GB of memory while it works |
 | Connect Claude | none | needs [Claude Code](https://claude.com/claude-code), signed in; text you fix goes online |
 | Connect Codex | none | needs Codex, signed in; text you fix goes online |
+| Your own model | none | any `.gguf` chat model that llama.cpp runs; private, works offline |
 
-You can work while the local model downloads. If it is cut off, it goes on from there. Without any of the three, talking, dictation, tasks, Private and backup all still work.
+NudgeOS tries your own file before it keeps it, and changes nothing if it does not work. Leave the file where it is: NudgeOS does not copy it. **Use only model files from people you trust.**
 
-With Claude or Codex, text that clearly holds a secret is not sent, and doubtful text needs a key press first. That check cannot catch everything. Also, NudgeOS then guesses less when it does not understand you: that guess is only made by the local model.
+You can work while a model downloads. If it is cut off, it goes on from there. Without a writing model, tasks, dictation, Private and backup still work.
 
-To remove the local model, delete `writer.gguf` in `~/Library/Application Support/NudgeOS/models`.
+With Claude or Codex, text that clearly holds a secret is not sent, and doubtful text needs a key press first. That check cannot catch everything. NudgeOS also guesses less when it does not understand you: only a local model makes that guess.
+
+To free space, delete `writer.gguf` in `~/Library/Application Support/NudgeOS/models`, or the speech model in `~/Library/Application Support/hex/models` if you do not use Hex.
 
 ### Two permissions
 

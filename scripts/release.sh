@@ -7,7 +7,7 @@ CACHE="${NUDGEOS_CACHE:-$HOME/Library/Caches/nudgeos}"; APP="${OUT:-$CACHE/build
 codesign --verify --strict "$APP"
 rm -rf "$TO"; mkdir -p "$TO/pack"
 ditto "$APP" "$TO/pack/NudgeOS.app"
-cp scripts/sign-local.sh scripts/get-models.sh "$TO/pack/"
+cp scripts/sign-local.sh "$TO/pack/"
 ditto -ck --norsrc "$TO/pack" "$TO/NudgeOS.zip"
 rm -rf "$TO/pack"
 V="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"

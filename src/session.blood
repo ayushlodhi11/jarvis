@@ -72,6 +72,7 @@ pub fn step(mut s: Session, ev: Event, now_ms: u64) -> Act {
     match ev {
         .EngineReady => {
             s.ready = true
+            s.deaf = false
             if s.phase != Phase.Loading { return Act.Nothing }
             enter(mut s, Phase.Idle, now_ms)
             // Takes "Getting ready" away.
@@ -85,9 +86,9 @@ pub fn step(mut s: Session, ev: Event, now_ms: u64) -> Act {
         }
         .KeyDown | .DictateDown => {
             if s.deaf {
-                if s.phase == Phase.Menu || ev == Event.DictateDown { return Act.Nothing }
+                if s.phase == Phase.Menu || s.phase == Phase.Working { return Act.Nothing }
                 enter(mut s, Phase.Menu, now_ms)
-                return Act.ShowMenu
+                return if ev == Event.DictateDown { Act.ShowEngineFailed } else { Act.ShowMenu }
             }
             if !s.ready { return Act.ShowLoading }
             if s.phase == Phase.Listening || s.phase == Phase.Thinking { return Act.Nothing }

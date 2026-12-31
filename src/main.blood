@@ -73,10 +73,10 @@ extern service Mac {
     fn write_file(path: [u8], text: [u8]) -> u64 = "nos_write_file"
     fn has_file(path: [u8]) -> u64 = "nos_has_file"
     fn has_tool(name: [u8]) -> u64 = "nos_has_tool"
-    /// Gets the local writing model, or goes on where it stopped. 0 started, 1 already busy, 2 failed.
-    fn fetch(path: [u8]) -> u64 = "nos_fetch"
+    /// Gets the local writing model (0) or the speech model (1), or goes on where it stopped. 0 started, 1 already busy, 2 failed.
+    fn fetch(kind: u64, path: [u8]) -> u64 = "nos_fetch"
     /// 0 nothing, 1 to 99 per cent, and once at the end: 200 done, 201 no space, 202 failed.
-    fn fetch_state() -> u64 = "nos_fetch_state"
+    fn fetch_state(kind: u64) -> u64 = "nos_fetch_state"
     /// Lets the person pick: 0 a folder, 1 a backup file, 2 one of Private. Its path, or nothing.
     fn backup_pick(file: u64, mut out: [u8]) -> u64 = "nos_backup_pick"
     /// Asks for a recovery password, which stays in the Mac layer. 0 done, 1 cancelled, 2 failed.
@@ -124,7 +124,7 @@ priv fn heard_on_screen() -> str needs { Mac } {
 priv const REST_MS: u64 = 600000
 
 @derive(Copy, Eq)
-priv enum Job { Fix, Guess, Answer, Usage, Code, Private, Fitness, Count }
+priv enum Job { Fix, Try, Guess, Answer, Usage, Code, Private, Fitness, Count }
 
 priv struct App {
     s: Session = Session {}
@@ -156,6 +156,14 @@ priv struct App {
     fetch_looked_ms: u64 = 0
     fetch_begun: bool = false
     asked_writer: bool = false
+    speech_begun: bool = false
+    /// The first start, while its two questions are open.
+    first: bool = false
+    /// Where the usual speech model lives, shared with Hex.
+    speech: str = ""
+    /// An own model file being tried.
+    tried: str = ""
+    trying_speech: bool = false
     /// When the daily backup last tried.
     backup_tried_ms: u64 = 0
     report: str = ""
@@ -324,6 +332,122 @@ priv fn run_tool(mut a: App, job: Job, name: str, args: Vec<str>, input: str, fo
 
 priv fn is_online(who: str) -> bool { who == "claude" || who == "codex" }
 
+priv fn is_there(path: str) -> bool needs { Mac } {
+    let p = std.bytes.of_str(path)
+    path.len() > 0 && Mac.has_file(p.view_of()) == 1
+}
+
+/// The person's own file while it is there, else the usual one.
+priv fn speech_path(a: App) -> str needs { Mac } {
+    let own = setting(settings(a), "speech model")
+    if is_there(own) { own } else { a.speech.clone() }
+}
+
+priv fn load_speech(a: App) needs { Mac } {
+    let p = std.bytes.of_str(speech_path(a))
+    Mac.load_engine(p.view_of())
+}
+
+priv fn use_writer_file(mut a: App) needs { Mac } {
+    let own = setting(settings(a), "writer model")
+    a.model = if is_there(own) { own } else { "${a.home}/models/writer.gguf" }
+}
+
+priv fn choose_speech(mut a: App, why: str) needs { Mac } {
+    let own = setting(settings(a), "speech model")
+    let mine = is_there(own)
+    let going = Mac.fetch_state(1)
+    let hint = if is_there(a.speech) { if mine { "ready to use" } else { "in use" } } else if going > 0 && going < 100 { "downloading, ${going}%" } else { "English, 0.7 GB download" }
+    a.rows = [MenuRow { name: "Parakeet", hint: hint, run: "get speech model" }, MenuRow { name: "Use my own speech model", hint: if mine { "in use: ${file_name(own)}" } else { "a .gguf file, such as Whisper" }, run: "add speech model" }, MenuRow { name: "Later, I'll type", run: "=later" }]
+    a.typed = ""
+    put_menu(a, "${why}${if why.len() > 0 { " " } else { "" }}What should turn your voice into words?", "", 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+priv fn file_name(path: str) -> str {
+    let p = path.split("/")
+    p[p.len() - 1].clone()
+}
+
+priv fn set_hearing(mut a: App, what: str) needs { Mac } {
+    if what == "" {
+        choose_speech(mut a, "")
+        return
+    }
+    if what == "add" {
+        add_model(mut a, "speech model")
+        return
+    }
+    if !set(a, "speech model", "") {
+        say("I could not save that.", false)
+        return
+    }
+    if is_there(a.speech) {
+        say("Parakeet hears you now.", false)
+        load_speech(a)
+        return
+    }
+    let p = std.bytes.of_str(a.speech)
+    if Mac.fetch(1, p.view_of()) == 2 {
+        say("I could not start the download.", false)
+        return
+    }
+    let _ = set(a, "hearing", "get")
+    next_choice(mut a, "Getting the speech model, 0.7 GB. I tell you when it is ready.")
+}
+
+/// The first start goes on to the second question; later there is only a word about it.
+priv fn next_choice(mut a: App, news: str) needs { Mac } {
+    if a.first && writer(a) == "" {
+        a.first = false
+        choose_writer(mut a, news)
+        return
+    }
+    say(news, false)
+}
+
+/// An own file is tried before it is kept.
+priv fn add_model(mut a: App, key: str) needs { Mac } {
+    let path = picked(3)
+    if path.len() == 0 {
+        say("Nothing changed.", false)
+        return
+    }
+    if !std.text.ascii_lower_str(path).ends_with(".gguf") || path.contains("\t") || path.contains("\n") {
+        say("I can use model files that end in .gguf. Nothing changed.", false)
+        return
+    }
+    a.tried = path.clone()
+    if key == "speech model" {
+        a.trying_speech = true
+        say("Trying ${file_name(path)}…", false)
+        let p = std.bytes.of_str(path)
+        Mac.load_engine(p.view_of())
+        return
+    }
+    say("Trying ${file_name(path)}. A big one takes a while…", false)
+    Mac.rest()
+    let old = a.model.clone()
+    a.model = path
+    start_work(mut a, Job.Try, FIX_RULES, fix_talk("he go to school"))
+    a.model = old
+}
+
+/// How trying an own speech file ended. False when nobody was trying one.
+priv fn speech_tried(mut a: App, works: bool) -> bool needs { Mac } {
+    if !a.trying_speech { return false }
+    a.trying_speech = false
+    let ok = works && set(a, "speech model", a.tried)
+    // The one before was kept in the Mac layer, so only a file that was never there leaves me deaf.
+    if !works && is_there(speech_path(a)) { load_speech(a) }
+    if ok {
+        next_choice(mut a, "${file_name(a.tried)} hears you now.")
+    } else {
+        say("I can't use ${file_name(a.tried)} for speech. Nothing changed.", false)
+    }
+    true
+}
+
 priv fn has_model(a: App) -> bool needs { Mac } {
     let m = std.bytes.of_str(a.model)
     Mac.has_file(m.view_of()) == 1
@@ -338,15 +462,18 @@ priv fn writer(a: App) -> str needs { Mac } {
 
 priv fn choose_writer(mut a: App, why: str) needs { Mac } {
     let now = writer(a)
-    let going = Mac.fetch_state()
+    let going = Mac.fetch_state(0)
     let rows: Vec<MenuRow> = Vec.new()
-    let mac = if now == "mac" { "in use" } else if has_model(a) { "private, works offline" } else if going > 0 && going < 100 { "downloading, ${going}%" } else { "private, 2.7 GB download" }
+    let own = setting(settings(a), "writer model")
+    let mine = is_there(own)
+    let mac = if now == "mac" && !mine { "in use" } else if is_there("${a.home}/models/writer.gguf") { "private, works offline" } else if going > 0 && going < 100 { "downloading, ${going}%" } else { "private, 2.7 GB download" }
     rows.push(MenuRow { name: "Local model on this Mac", hint: mac, run: "get local model" })
     for who in ["claude", "codex"] {
         let n = std.bytes.of_str(who)
         let hint = if now == who { "in use" } else if Mac.has_tool(n.view_of()) == 1 { "online, no download" } else { "online, needs its app first" }
         rows.push(MenuRow { name: "Connect ${if who == "claude" { "Claude" } else { "Codex" }}", hint: hint, run: "connect ${who}" })
     }
+    rows.push(MenuRow { name: "Use my own model", hint: if mine && now == "mac" { "in use: ${file_name(own)}" } else { "a .gguf file" }, run: "add writing model" })
     a.rows = rows
     a.typed = ""
     put_menu(a, "${why}${if why.len() > 0 { " " } else { "" }}Who should fix text and answer?", "", 1)
@@ -356,6 +483,10 @@ priv fn choose_writer(mut a: App, why: str) needs { Mac } {
 priv fn set_writer(mut a: App, who: str) needs { Mac } {
     if who == "" {
         choose_writer(mut a, "")
+        return
+    }
+    if who == "add" {
+        add_model(mut a, "writer model")
         return
     }
     if is_online(who) {
@@ -369,16 +500,18 @@ priv fn set_writer(mut a: App, who: str) needs { Mac } {
         say(if ok { "${who_name(who)} now fixes your text and answers.\nThat text leaves this Mac. Your voice does not." } else { "I could not save that." }, false)
         return
     }
-    if !set(a, "writer", "mac") || !set(a, "ask", "mac") {
+    if !set(a, "writer model", "") || !set(a, "writer", "mac") || !set(a, "ask", "mac") {
         say("I could not save that.", false)
         return
     }
+    Mac.rest()
+    use_writer_file(mut a)
     if has_model(a) {
         say("The local model fixes your text and answers now.", false)
         return
     }
     let m = std.bytes.of_str(a.model)
-    if Mac.fetch(m.view_of()) == 2 {
+    if Mac.fetch(0, m.view_of()) == 2 {
         say("I could not start the download.", false)
         return
     }
@@ -390,7 +523,19 @@ priv fn watch_fetch(mut a: App) needs { Mac } {
     let now = Mac.now_ms()
     if a.s.phase != Phase.Idle || now < a.fetch_looked_ms + 2000 { return }
     a.fetch_looked_ms = now
-    let s = Mac.fetch_state()
+    let h = Mac.fetch_state(1)
+    if h >= 200 {
+        if h == 200 { load_speech(a) }
+        let _ = may_interrupt(mut a.s, now)
+        say(if h == 200 { "The speech model is ready. Hold ${key_text(keys_of(settings(a), 5))} and talk." } else if h == 201 { "The speech model needs 2 GB of free space. Make room, then type \"get speech model\"." } else { "The speech download stopped. Type \"get speech model\" to go on from there." }, false)
+        return
+    }
+    if h == 0 && !a.speech_begun && setting(settings(a), "hearing") == "get" && !is_there(speech_path(a)) {
+        a.speech_begun = true
+        let p = std.bytes.of_str(a.speech)
+        let _ = Mac.fetch(1, p.view_of())
+    }
+    let s = Mac.fetch_state(0)
     if s >= 200 {
         let _ = may_interrupt(mut a.s, now)
         say(if s == 200 { "The local model is ready. It fixes your text and answers now." } else if s == 201 { "The local model needs 4 GB of free space. Make room, then say \"get local model\"." } else { "The download stopped. Say \"get local model\" to go on from there." }, false)
@@ -399,7 +544,7 @@ priv fn watch_fetch(mut a: App) needs { Mac } {
     if s == 0 && !a.fetch_begun && setting(settings(a), "writer") == "mac" && !has_model(a) {
         a.fetch_begun = true
         let m = std.bytes.of_str(a.model)
-        let _ = Mac.fetch(m.view_of())
+        let _ = Mac.fetch(0, m.view_of())
     }
 }
 
@@ -407,8 +552,16 @@ priv fn watch_fetch(mut a: App) needs { Mac } {
 priv fn first_choice(mut a: App) needs { Mac } {
     if a.s.phase != Phase.Idle || a.asked_writer { return }
     a.asked_writer = true
-    if writer(a) != "" || setting(settings(a), "writer").len() > 0 || setting(settings(a), "asked writer") == "yes" { return }
-    if set(a, "asked writer", "yes") { choose_writer(mut a, "Welcome.") }
+    if setting(settings(a), "asked models") == "yes" { return }
+    let mute = !is_there(speech_path(a))
+    let blank = writer(a) == ""
+    if (!mute && !blank) || !set(a, "asked models", "yes") { return }
+    if mute {
+        a.first = true
+        choose_speech(mut a, "Welcome.")
+    } else {
+        choose_writer(mut a, "Welcome.")
+    }
 }
 
 /// Sends the text in `a.asked` to whoever does the fixing.
@@ -974,6 +1127,7 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
         .Done(words) => finish_task(mut a, words)
         .Undo => undo(mut a)
         .Writer(who) => set_writer(mut a, who)
+        .Hearing(what) => set_hearing(mut a, what)
         .Backup(how) => {
             if how == "set" {
                 backup_set(mut a)
@@ -1195,6 +1349,10 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         let _ = obey(mut a, meant)
         return
     }
+    if run == "=later" {
+        next_choice(mut a, "Tap ${key_text(keys_of(settings(a), 5))} and type. To talk later, type \"choose speech model\".")
+        return
+    }
     if run == "=no" {
         let _ = step(mut a.s, Event.Escape, Mac.now_ms())
         Mac.hide()
@@ -1296,6 +1454,13 @@ priv fn show_answer(mut a: App) needs { Mac } {
             return
         }
         say("${a.said}\n\nTap ${tap} to ask this or keep it as a task.", false)
+        return
+    }
+    if a.job == Job.Try {
+        Mac.rest()
+        let ok = set(a, "writer model", a.tried) && set(a, "writer", "mac") && set(a, "ask", "mac")
+        use_writer_file(mut a)
+        say(if ok { "${file_name(a.tried)} works. It fixes your text and answers now, on this Mac." } else { "I could not save that." }, false)
         return
     }
     if a.job == Job.Answer {
@@ -1437,6 +1602,10 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
                 say(FITNESS_SETUP, false)
                 time_to_read(mut a.s, 700)
             }
+            .Try => {
+                Mac.rest()
+                say("I can't use ${file_name(a.tried)} for writing. Nothing changed.", false)
+            }
             .Fix => say("${who_name(writer(a))} did not answer. Your text is unchanged.", false)
             .Answer => say("${who_name(a.who)} did not answer.", false)
             .Count => next_account(mut a)
@@ -1453,7 +1622,7 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
         }
         .ShowLoading => say("Getting ready…", false)
         .ShowNothingHeard => say("I didn't hear anything.", false)
-        .ShowEngineFailed => say("I can't hear you: the speech model did not load.\nTyping still works: tap ${key_text(keys_of(settings(a), 5))}.\nTo repair it, run scripts/get-parts.sh again.", false)
+        .ShowEngineFailed => choose_speech(mut a, if is_there(speech_path(a)) { "The speech model did not load." } else { "To talk, I need a speech model." })
         .Hide => {
             a.wish = PrivateAsk { verb: PrivateVerb.List }
             forget_said(mut a)
@@ -1510,7 +1679,8 @@ priv fn finish_line(mut a: App, line: str) needs { Mac, std.sys.Stdio } {
 }
 
 /// Runs typed lines one after another without a microphone, and prints what the box shows after each.
-/// "@2" picks menu row 2, "@tap" opens the menu, "@esc" closes it. An optional last ".png" is a picture.
+/// "@2" picks menu row 2, "@tap" opens the menu, "@esc" closes it, "@first" is the first start and
+/// "@wait" waits for something new. An optional last ".png" is a picture.
 priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdio } {
     let _ = step(mut a.s, Event.EngineReady, 0)
     for line in lines {
@@ -1527,6 +1697,23 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
         }
         if line == "@fix" || line == "@tasks" || line == "@new" {
             shortcut(mut a, if line == "@fix" { 12 } else if line == "@tasks" { 13 } else { 14 })
+            finish_line(mut a, line)
+            continue
+        }
+        if line == "@first" {
+            a.s.deaf = !is_there(speech_path(a))
+            first_choice(mut a)
+            finish_line(mut a, line)
+            continue
+        }
+        if line == "@wait" {
+            // The real loop, until something new is shown.
+            let before = heard_on_screen()
+            let until = Mac.now_ms() + 100000
+            while Mac.now_ms() < until && heard_on_screen() == before {
+                if a.s.phase == Phase.Menu { let _ = step(mut a.s, Event.Escape, Mac.now_ms()) }
+                tick(mut a, Mac.next_event(100))
+            }
             finish_line(mut a, line)
             continue
         }
@@ -1555,11 +1742,27 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
     0
 }
 
+/// One turn of the real loop.
+priv fn tick(mut a: App, code: u64) needs { Mac } {
+    if (code == 4 || code == 5) && a.trying_speech {
+        if code == 4 { let _ = step(mut a.s, Event.EngineReady, Mac.now_ms()) }
+        let _ = speech_tried(mut a, code == 4)
+        return
+    }
+    let act = step(mut a.s, event_of(code), Mac.now_ms())
+    perform(act, mut a)
+    maybe_nudge(mut a)
+    maybe_back_up(mut a)
+    watch_fetch(mut a)
+    first_choice(mut a)
+}
+
 priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let _ = Mac.start()
     let home = std.sys.Env.var("HOME") ?? ""
-    let a = App { model: "${home}/Library/Application Support/NudgeOS/models/writer.gguf", home: "${home}/Library/Application Support/NudgeOS" }
+    let a = App { model: "${home}/Library/Application Support/NudgeOS/models/writer.gguf", home: "${home}/Library/Application Support/NudgeOS", speech: "${home}${MODEL}" }
+    use_writer_file(mut a)
     if args.len() > 1 && args[0] == "--say" {
         Mac.test_copied(std.bytes.of_str("").view_of())
         let lines: Vec<str> = Vec.new()
@@ -1581,8 +1784,13 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
             stay_open(mut a)
         }
     }
-    let speech = std.bytes.of_str("${home}${MODEL}")
-    Mac.load_engine(speech.view_of())
+    if args.len() > 0 || is_there(speech_path(a)) {
+        load_speech(a)
+    } else {
+        // Typing works at once. The first question asks about speech.
+        a.s.deaf = true
+        a.s.phase = Phase.Idle
+    }
     if args.len() == 4 && (args[0] == "--check" || args[0] == "--check-dictate") {
         let c = std.bytes.of_str(args[3])
         Mac.test_copied(c.view_of())
@@ -1602,12 +1810,7 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
             shortcut(mut a, code)
             continue
         }
-        let act = step(mut a.s, event_of(code), Mac.now_ms())
-        perform(act, mut a)
-        maybe_nudge(mut a)
-        maybe_back_up(mut a)
-        watch_fetch(mut a)
-        first_choice(mut a)
+        tick(mut a, code)
         if a.worked_ms > 0 && a.s.phase != Phase.Working && Mac.now_ms() - a.worked_ms > REST_MS {
             a.worked_ms = 0
             Mac.rest()

@@ -6,14 +6,15 @@ namespace nudgeos
 @derive(Eq)
 pub struct MenuRow { name: str, hint: str = "", run: str }
 
-priv const FEATURES: [[str; 4]; 14] = [
+priv const FEATURES: [[str; 4]; 15] = [
     ["Fix my text", "select it, press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
     ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
     ["My tasks", "{tasks}   \"what's next?\"", "what's next", "todo to-do list next"],
     ["Add a task", "{new task}   \"add a task, call the bank tomorrow\"", "add a task ", "new todo remind reminder"],
     ["Finish a task", "\"done with the bank\"", "done with ", "tick complete"],
     ["Ask an AI", "{ask}   \"ask, what is...\"  \"ask Claude...\"", "ask ", "question chat claude codex search"],
-    ["Choose my AI", "local model, Claude or Codex", "choose ai", "writing connect download install gpt openai size"],
+    ["Choose my AI", "local model, Claude or Codex", "choose ai", "writing connect download install gpt openai size add own gguf"],
+    ["Choose speech model", "Parakeet, or your own file", "choose speech model", "voice hear parakeet whisper hex add own gguf download"],
     ["AI usage", "{usage}   \"my usage\"", "my usage", "tokens cost limits claude codex"],
     ["My fitness", "\"my fitness\"", "my fitness", "run running strava gorun challenge km"],
     ["Private: IDs and secrets", "\"private, passport number\"", "private ", "password kyc wifi card vault"],
@@ -56,7 +57,8 @@ priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
         .Question(who, q) => ask_line(if who.len() > 0 { who } else { usual.clone() }, q)
         .Code(site) => "Login code for ${site}"
         .Backup(how) => if how == "set" { "Choose where the backup goes" } else if how == "now" { "Back up now" } else if how == "off" { "Turn off the backup" } else if how == "restore" { "Restore from a backup file" } else { "Backup" }
-        .Writer(who) => if who == "mac" { "Get the local writing model" } else if who.len() > 0 { "Let ${who_name(who)} fix text and answer" } else { "Choose my AI" }
+        .Hearing(what) => if what == "get" { "Get the speech model" } else if what == "add" { "Use my own speech model" } else { "Choose speech model" }
+        .Writer(who) => if who == "add" { "Use my own writing model" } else if who == "mac" { "Get the local writing model" } else if who.len() > 0 { "Let ${who_name(who)} fix text and answer" } else { "Choose my AI" }
         .Undo => "Undo the last change to my tasks"
         .CopyLast => "Copy the last answer"
         .SetKeys(name, keys) => "Shortcut for ${name}: ${keys}"

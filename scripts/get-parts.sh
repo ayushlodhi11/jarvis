@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Downloads what NudgeOS is built from, each at a fixed version and checked before use. About 0.9 GB, once.
-# Usage: scripts/get-parts.sh [--no-models]
+# Downloads what NudgeOS is built from, each at a fixed version and checked before use. About 0.2 GB, once. The app gets its models itself.
+# Usage: scripts/get-parts.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -m)" == arm64 ]] || { echo "NudgeOS needs a Mac with an Apple chip."; exit 1; }
@@ -39,5 +39,4 @@ if [[ ! -x "$CACHE/ccusage/ccusage" ]]; then
     cp "$TMP/package/bin/ccusage" "$TMP/package/LICENSE" "$CACHE/ccusage/"; chmod 755 "$CACHE/ccusage/ccusage"
 fi
 
-[[ "${1:-}" == --no-models ]] || scripts/get-models.sh
 echo "Ready. Next: scripts/build.sh"
