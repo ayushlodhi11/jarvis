@@ -9,8 +9,8 @@ its own empty home folder, made-up data, and stand-ins for Claude, Codex and 1Pa
 A case is: name, what to type (see "--say" in docs/GUIDE.md), what must be seen, what must NOT be seen or done."""
 import concurrent.futures, os, pathlib, random, shutil, socket, subprocess, sys, tempfile, threading, time
 
-APP = pathlib.Path(os.environ.get("APP", pathlib.Path.home() / "Library/Caches/nudgeos/build/NudgeOS.app")) / "Contents/MacOS/NudgeOS"
-DATA = "Library/Application Support/NudgeOS"
+APP = pathlib.Path(os.environ.get("APP", pathlib.Path.home() / "Library/Caches/jarvis/build/Jarvis.app")) / "Contents/MacOS/Jarvis"
+DATA = "Library/Application Support/Jarvis"
 CASES = []
 
 def case(name, *say, see=(), never=(), files=None, env=None, has=None, lacks=None, tools=("claude", "codex", "op"), sent=None, unsent=False, check=None):
@@ -31,11 +31,11 @@ class World:
             for f, t in files.get(m, {}).items(): (h / DATA / f).write_text(t)
     def path(self, mac, f): return self.homes[mac] / DATA / f
     def read(self, mac, f): return self.path(mac, f).read_text() if self.path(mac, f).exists() else ""
-    def shared(self): return sorted(self.drive.glob("NudgeOS sync *"))
+    def shared(self): return sorted(self.drive.glob("Jarvis sync *"))
     def type(self, mac, *say, **env):
         h = self.homes[mac]
-        e = {"HOME": str(h), "CFFIXED_USER_HOME": str(h), "PATH": "/usr/bin:/bin", "NUDGEOS_TEST_UPDATE": "file:///nowhere", "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
-             "NUDGEOS_TEST_BACKUP": str(self.drive), "NUDGEOS_TEST_PASSWORD": "made-up-word-1", **self.env, **env}
+        e = {"HOME": str(h), "CFFIXED_USER_HOME": str(h), "PATH": "/usr/bin:/bin", "JARVIS_TEST_UPDATE": "file:///nowhere", "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+             "JARVIS_TEST_BACKUP": str(self.drive), "JARVIS_TEST_PASSWORD": "made-up-word-1", **self.env, **env}
         try:
             r = subprocess.run([str(APP), "--say", *say], env=e, capture_output=True, text=True, timeout=60)
             if r.returncode: self.bad.append(f"Mac {mac} ended with {r.returncode}")
@@ -73,7 +73,7 @@ def run(c, top):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(t if isinstance(t, bytes) else t.encode())
     tools_in(home, c["tools"])
-    env = {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "PATH": "/usr/bin:/bin", "NUDGEOS_TEST_UPDATE": "file:///nowhere", "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
+    env = {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "PATH": "/usr/bin:/bin", "JARVIS_TEST_UPDATE": "file:///nowhere", "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
     env.update({k: v.replace("~", str(home)) for k, v in c["env"].items()})
     bad = []
     try:
@@ -114,7 +114,7 @@ exec((pathlib.Path(__file__).parent / "cases.py").read_text())
 if __name__ == "__main__":
     want = [a for a in sys.argv[1:] if a != "-v"]
     todo = [c for c in CASES if not want or any(w in c["name"] for w in want)]
-    top = tempfile.mkdtemp(prefix="nudgeos-test-")
+    top = tempfile.mkdtemp(prefix="jarvis-test-")
     try:
         with concurrent.futures.ThreadPoolExecutor(8) as pool: done = list(pool.map(lambda c: run(c, top), todo))
     finally:

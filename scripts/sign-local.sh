@@ -1,16 +1,21 @@
 #!/bin/zsh
-# Signs NudgeOS.app with a certificate made on this Mac, so macOS sees every update as the same app and keeps the
-# microphone and Accessibility permissions. Usage: scripts/sign-local.sh path/to/NudgeOS.app
+# Signs Jarvis.app with a certificate made on this Mac, so macOS sees every update as the same app and keeps the
+# microphone and Accessibility permissions. Usage: scripts/sign-local.sh path/to/Jarvis.app
 # The key lives in its own keychain, never in the login keychain, and never leaves this Mac. Any program running as you
 # could use it to sign, so its folder is readable by you alone. To remove it, delete the folder below.
 set -euo pipefail
-APP="$1"; D="$HOME/Library/Application Support/NudgeOS/signing"; KC="$D/nudgeos.keychain-db"
+APP="$1"; A="$HOME/Library/Application Support"
+# Until 0.8 this app was called NudgeOS. Its folder moves along once, with the certificate in it.
+rmdir "$A/Jarvis" 2>/dev/null || true # only goes when it is empty
+if [[ -d "$A/NudgeOS" && ! -L "$A/NudgeOS" && ! -e "$A/Jarvis" ]]; then mv "$A/NudgeOS" "$A/Jarvis"; ln -s Jarvis "$A/NudgeOS"; fi
+D="$HOME/Library/Application Support/Jarvis/signing"; KC="$D/jarvis.keychain-db"
+[[ -e "$D/nudgeos.keychain-db" ]] && KC="$D/nudgeos.keychain-db"
 umask 077
 if [[ ! -s "$D/id" ]]; then
   mkdir -p "$D"; chmod 700 "$D"; T="$(mktemp -d "$D/new.XXXXXX")"; trap 'rm -rf "$T"' EXIT
   [[ -e "$KC" ]] && { echo "A half-made keychain is in the way: $KC" >&2; exit 1; }
   /usr/bin/openssl rand -hex 24 > "$D/pass"
-  print -l '[req]' 'distinguished_name=d' 'x509_extensions=x' 'prompt=no' '[d]' 'CN=NudgeOS (this Mac only)' '[x]' \
+  print -l '[req]' 'distinguished_name=d' 'x509_extensions=x' 'prompt=no' '[d]' 'CN=Jarvis (this Mac only)' '[x]' \
     'basicConstraints=critical,CA:false' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=critical,codeSigning' > "$T/c.cnf"
   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 7300 -config "$T/c.cnf" -keyout "$T/k.pem" -out "$T/c.pem" 2>/dev/null
   /usr/bin/openssl pkcs12 -export -inkey "$T/k.pem" -in "$T/c.pem" -out "$T/c.p12" -passout "file:$D/pass"

@@ -1,8 +1,8 @@
-/// NudgeOS: hold Control+Space, speak, see your words. Everything stays on this computer.
+/// Jarvis: hold Control+Space, speak, see your words. Everything stays on this computer.
 /// No `.Net` here: the compiler refuses internet access in the app's own Blood code.
 Package {
-    name: "nudgeos"
-    entry: "nudgeos.main"
+    name: "jarvis"
+    entry: "jarvis.main"
     toolchain: "0.0.26"
     caps: [.Env, .Fs, .Stdio]
     ffi: Ffi {

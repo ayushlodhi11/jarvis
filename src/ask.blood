@@ -1,5 +1,5 @@
 /// What the words ask for. Pure and deliberately strict: "fix the meeting time" is not a grammar request.
-namespace nudgeos
+namespace jarvis
 
 @derive(Eq)
 pub enum Ask {
@@ -66,6 +66,7 @@ pub enum Ask {
     Settings(str)
     /// A walk through what is new.
     News
+    Tour
     /// A voice recording: "start", "stop", or "list".
     Record(str)
 }
@@ -152,6 +153,18 @@ priv fn drop_to(s: str) -> str {
     if std.text.ascii_lower_str(s).starts_with("to ") { bare(s[3..s.len()]) } else { s.clone() }
 }
 
+/// "Buy milk" is often heard as "by milk". "By Friday" stays: that is a time.
+priv fn buy_not_by(s: str) -> str {
+    let low: str = std.text.ascii_lower_str(s)
+    if !low.starts_with("by ") { return s.clone() }
+    let next: str = bare(low[3..low.len()].trim().split(" ")[0])
+    if next.len() == 0 || is_digit(next.byte(0)) { return s.clone() }
+    for w in ["the", "then", "end", "next", "this", "today", "tonight", "tomorrow", "noon", "midnight", "morning", "evening", "lunch", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "half", "quarter", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "phone", "email", "mail", "hand", "train", "car", "bus"] {
+        if next == w { return s.clone() }
+    }
+    "Buy ${bare(s[3..s.len()])}"
+}
+
 pub fn understand(heard: str) -> Ask {
     let cmd = norm(heard)
     for verb in ["fix", "correct"] {
@@ -166,7 +179,7 @@ pub fn understand(heard: str) -> Ask {
     for what in ["my day yesterday", "yesterday", "what i did yesterday", "what did i do yesterday"] { if cmd == what { return Ask.Day("yesterday") } }
     for what in ["share my day", "copy my day", "share today", "share my update", "share my updates"] { if cmd == what { return Ask.Day("share") } }
     for what in ["share yesterday", "copy yesterday", "share my day yesterday"] { if cmd == what { return Ask.Day("share yesterday") } }
-    for what in ["check for updates", "check for update", "update", "updates", "update app", "update nudgeos", "update yourself", "new version"] { if cmd == what { return Ask.Update("now") } }
+    for what in ["check for updates", "check for update", "update", "updates", "update app", "update jarvis", "update nudgeos", "update yourself", "new version"] { if cmd == what { return Ask.Update("now") } }
     for what in ["updates", "automatic updates", "auto updates", "auto update"] {
         if cmd == "turn off ${what}" || cmd == "stop ${what}" { return Ask.Update("off") }
         if cmd == "turn on ${what}" { return Ask.Update("on") }
@@ -220,6 +233,7 @@ pub fn understand(heard: str) -> Ask {
             if cut.len() == 2 && typed.len() == 2 { return Ask.SetKeys(cut[0].clone(), typed[1].clone()) }
         }
     }
+    for what in ["tour", "the tour", "take the tour", "take a tour", "start the tour", "show me around", "walk me through", "walkthrough", "walk through"] { if cmd == what { return Ask.Tour } }
     for what in ["what's new", "whats new", "what is new", "show me what's new", "new features"] { if cmd == what { return Ask.News } }
     for what in ["settings", "setting", "open settings", "my settings", "preferences", "config", "configuration", "configure"] { if cmd == what { return Ask.Settings("") } }
     for page in ["general", "voice", "ai", "keys", "shortcut", "nudges", "apps"] { for what in ["${page} settings", "settings for ${page}", "settings ${page}"] { if cmd == what { return Ask.Settings(if page == "shortcut" { "keys" } else { page.clone() }) } } }
@@ -299,7 +313,7 @@ pub fn understand(heard: str) -> Ask {
         .None => ()
     }
     match after(heard, ["add a task", "add a new task", "add task", "new task", "add a to do", "add a to-do", "add a todo", "add to do", "add todo", "remind me", "set a reminder", "set my reminder", "set reminder", "add a reminder", "new reminder"]) {
-        .Some(rest) => return Ask.Add(drop_to(rest))
+        .Some(rest) => return Ask.Add(buy_not_by(drop_to(rest)))
         .None => ()
     }
     match after(heard, ["add", "put"]) {

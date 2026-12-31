@@ -1,11 +1,12 @@
 /// The settings window and the walk through what is new. Pure: what the window shows is one text, and every change
 /// comes back as a sentence the app understands anyway, so the window can do nothing that typing cannot.
-namespace nudgeos
+namespace jarvis
 
 /// id, version, name, what it is, and what "Try it" types.
-pub const NEWS: [[str; 5]; 9] = [
+pub const NEWS: [[str; 5]; 10] = [
+    ["name", "0.9", "My new name: Jarvis", "I was called NudgeOS. Everything you had is still here, and the keys are the same.", "help"],
     ["sync", "0.8", "All your Macs the same", "Tasks, notes, nudges and shortcuts, live on every Mac. Through your Wi-Fi and your own drive, locked with your password.", "set up sync"],
-    ["jarvis", "0.7", "Jarvis (beta)", "Say \"Jarvis, my tasks\" and no key is needed. Heard on this Mac only. \"Not you\" sends me away.", "listening"],
+    ["jarvis", "0.7", "Talk without keys (beta)", "Say \"Jarvis, my tasks\" and no key is needed. Heard on this Mac only. \"Not you\" sends me away.", "listening"],
     ["pause", "0.7", "Talk like with a person", "\"Jarvis, add a task, call the bank\", a pause, \"also tomorrow at 5\". It becomes one task.", "listening"],
     ["quick", "0.7", "Your own shortcuts", "One word opens a page, copies a text or runs a program. Yours to make.", "my shortcuts"],
     ["record", "0.7", "Voice notes", "\"record\", talk, \"stop recording\". You get the sound and its words.", "record"],

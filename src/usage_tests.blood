@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 test "usage pages" {
     assert short_number(950) == "950" && short_number(12345) == "12.3K" && short_number(7612246) == "7.6M" && short_number(1282711141) == "1.2B"

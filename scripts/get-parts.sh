@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Downloads what NudgeOS is built from, each at a fixed version and checked before use. About 0.2 GB, once. The app gets its models itself.
+# Downloads what Jarvis is built from, each at a fixed version and checked before use. About 0.2 GB, once. The app gets its models itself.
 # Usage: scripts/get-parts.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ "$(uname -m)" == arm64 ]] || { echo "NudgeOS needs a Mac with an Apple chip."; exit 1; }
-CACHE="${NUDGEOS_CACHE:-$HOME/Library/Caches/nudgeos}"; SUPPORT="$HOME/Library/Application Support"
+[[ "$(uname -m)" == arm64 ]] || { echo "Jarvis needs a Mac with an Apple chip."; exit 1; }
+CACHE="${JARVIS_CACHE:-$HOME/Library/Caches/jarvis}"; SUPPORT="$HOME/Library/Application Support"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$CACHE"
 

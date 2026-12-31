@@ -1,6 +1,6 @@
 /// The task list. Pure: text in, text out, today's day passed in, so every path is testable.
 /// The file is plain text the person owns: "open<TAB>2027-01-05<TAB>Call the bank", one task per line.
-namespace nudgeos
+namespace jarvis
 
 /// A task without a day.
 pub const NO_DAY: i64 = -1

@@ -1,7 +1,7 @@
 /// Several Macs, one list. Every Mac keeps a ledger: each line it knows, if it is there or gone, and when that changed.
 /// It writes only its own ledger into the drive and reads the others. For each line the newest change wins, so all
 /// Macs end up the same, in whatever order the drive brings the files. The Mac layer locks the ledger before it leaves.
-namespace nudgeos
+namespace jarvis
 
 priv const CUT: str = "\u{1f}"
 /// A line that is gone is remembered this long, so a Mac that was away does not bring it back.
@@ -149,7 +149,7 @@ priv fn line_of(it: Item, old: str, minute: i64) -> str {
 /// Only these files, only whole lines: a damaged ledger brings nothing in. None when it is no ledger.
 pub fn read_ledger(text: str) -> Option<Vec<Item>> {
     let lines = text.split("\n")
-    if lines[0] != "NudgeOS sync 1" { return .None }
+    if lines[0] != "Jarvis sync 1" { return .None }
     let out: Vec<Item> = Vec.new()
     for i in 1..lines.len() {
         let p = lines[i].split(CUT)
@@ -162,7 +162,7 @@ pub fn read_ledger(text: str) -> Option<Vec<Item>> {
 }
 
 pub fn ledger_text(items: Vec<Item>, now: i64) -> str {
-    let out = "NudgeOS sync 1\n"
+    let out = "Jarvis sync 1\n"
     for it in items { if it.alive || it.at + GONE_MS > now { out.push("${it.at}${CUT}${if it.alive { "1" } else { "0" }}${CUT}${it.file}${CUT}${it.key}${CUT}${it.value}\n") } }
     out
 }

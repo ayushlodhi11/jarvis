@@ -1,6 +1,6 @@
 /// My day: what was finished, notes, quotes and fitness, ready to share. Pure.
 /// The file is plain text the person owns: "2027-01-05<TAB>note<TAB>Ship the update", one per line.
-namespace nudgeos
+namespace jarvis
 
 pub const MAX_NOTE_BYTES: u64 = 1000
 

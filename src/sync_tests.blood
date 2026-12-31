@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 /// Two Macs that pass their ledgers on, as the drive does.
 priv fn passed_on(mine: str, theirs: str, my_text: str, file: str) -> str {
@@ -56,7 +56,7 @@ test "a program from another Mac asks first" {
 test "damaged and strange ledgers bring nothing" {
     assert read_ledger("").is_none() && read_ledger("hello").is_none()
     let c = "\u{1f}"
-    let odd = "NudgeOS sync 1\n1${c}1${c}accounts.txt${c}x${c}\n2${c}1${c}settings.txt${c}writer${c}claude\n-5${c}1${c}tasks.txt${c}a${c}\nabc${c}1${c}tasks.txt${c}b${c}\n5${c}1${c}tasks.txt${c}cut off"
+    let odd = "Jarvis sync 1\n1${c}1${c}accounts.txt${c}x${c}\n2${c}1${c}settings.txt${c}writer${c}claude\n-5${c}1${c}tasks.txt${c}a${c}\nabc${c}1${c}tasks.txt${c}b${c}\n5${c}1${c}tasks.txt${c}cut off"
     assert (read_ledger(odd) ?? [Item { at: 1, alive: true, file: "", key: "", value: "" }]).len() == 0
 }
 
@@ -74,7 +74,7 @@ test "a clock that is behind still counts" {
 
 test "old gone lines are forgotten" {
     let a = seen(seen("", "tasks.txt", "x\n", 100), "tasks.txt", "", 200)
-    assert ledger_text(read_ledger(a) ?? Vec.new(), 200 + GONE_MS + 1) == "NudgeOS sync 1\n"
+    assert ledger_text(read_ledger(a) ?? Vec.new(), 200 + GONE_MS + 1) == "Jarvis sync 1\n"
 }
 
 test "a nudge keeps its own last time on each Mac" {

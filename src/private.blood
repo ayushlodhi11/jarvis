@@ -1,6 +1,6 @@
 /// Private things: names and values. Pure: this file never sees the lock, the file or the screen.
 /// Nothing here is ever given to a model, on this Mac or online.
-namespace nudgeos
+namespace jarvis
 
 @derive(Copy, Eq)
 pub enum PrivateVerb { List, Show, Copy, Save, Delete, Backup, Restore, Unclear }

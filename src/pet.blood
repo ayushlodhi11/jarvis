@@ -1,5 +1,5 @@
 /// What the pet says and how it acts. Pure words, no clock and no screen.
-namespace nudgeos
+namespace jarvis
 
 pub const PETS: [[str; 2]; 8] = [
     ["Cat", "Mochi"], ["Dog", "Biscuit"], ["Fox", "Rusty"], ["Panda", "Bao"],

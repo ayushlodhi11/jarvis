@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 priv fn asked(heard: str) -> str {
     match nudge_ask(heard) { .Some(a) => bare("${a.tag} ${a.rule} ${a.text}"), .None => "" }

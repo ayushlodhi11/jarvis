@@ -1,4 +1,4 @@
-# NudgeOS guide
+# Jarvis guide
 
 1. [Set up](#1-set-up)
 2. [Use it](#2-use-it)
@@ -15,7 +15,7 @@
 Paste this in Terminal. Run it again any time to update.
 
 ```bash
-curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
+curl -fsSL https://github.com/ayushlodhi11/jarvis/releases/latest/download/install.sh | zsh
 ```
 
 It is a 20 MB download. The app asks about models when it opens. **The app is not checked by Apple (notarized) yet.** The script signs it with a certificate made on your Mac instead.
@@ -23,21 +23,21 @@ It is a 20 MB download. The app asks about models when it opens. **The app is no
 **Or build it yourself:**
 
 1. Install Apple's Command Line Tools: `xcode-select --install`
-2. Get the code: `git clone https://github.com/ayushlodhi11/nudgeos.git && cd nudgeos`
+2. Get the code: `git clone https://github.com/ayushlodhi11/jarvis.git && cd jarvis`
 3. Get the parts: `scripts/get-parts.sh` (about 0.2 GB, once; every file is checked)
 4. Build: `scripts/build.sh`
-5. Sign: `scripts/sign-local.sh ~/Library/Caches/nudgeos/build/NudgeOS.app`
-6. Copy `NudgeOS.app` from `~/Library/Caches/nudgeos/build` to Applications and open it.
+5. Sign: `scripts/sign-local.sh ~/Library/Caches/jarvis/build/Jarvis.app`
+6. Copy `Jarvis.app` from `~/Library/Caches/jarvis/build` to Applications and open it.
 
-NudgeOS has no window and no Dock icon. It waits for ⌃Space. Its small icon in the menu bar has Help, Start at login and Quit.
+Jarvis has no window and no Dock icon. It waits for ⌃Space. Its small icon in the menu bar has Help, Start at login and Quit.
 
 **Why sign?** The script makes a certificate that lives only on your Mac. With it, macOS sees every new build as the same app and keeps your permissions.
 
 ### Pick your models
 
-The first time NudgeOS opens, it asks two things. Everything works by typing until you pick, and you can change both later.
+The first time Jarvis opens, it asks two things. Everything works by typing until you pick, and you can change both later.
 
-NudgeOS first looks for models that are already on your Mac, in the folders of Hex, LM Studio, Hugging Face and llama.cpp. If it finds the one it needs, it uses it and does not ask. Another writing model it finds there becomes a row in the list, with no download. It does not look in Documents or Downloads.
+Jarvis first looks for models that are already on your Mac, in the folders of Hex, LM Studio, Hugging Face and llama.cpp. If it finds the one it needs, it uses it and does not ask. Another writing model it finds there becomes a row in the list, with no download. It does not look in Documents or Downloads.
 
 **1. What turns your voice into words?** Later: type "choose speech model".
 
@@ -60,13 +60,13 @@ NudgeOS first looks for models that are already on your Mac, in the folders of H
 | Connect Codex | none | needs Codex, signed in; text you fix goes online |
 | Your own model | none | any `.gguf` chat model that llama.cpp runs; private, works offline |
 
-NudgeOS tries your own file before it keeps it, and changes nothing if it does not work. Leave the file where it is: NudgeOS does not copy it. **Use only model files from people you trust.**
+Jarvis tries your own file before it keeps it, and changes nothing if it does not work. Leave the file where it is: Jarvis does not copy it. **Use only model files from people you trust.**
 
 You can work while a model downloads. If it is cut off, it goes on from there. Without a writing model, tasks, dictation, Private and backup still work.
 
-With Claude or Codex, text that clearly holds a secret is not sent, and doubtful text needs a key press first. That check cannot catch everything. NudgeOS also guesses less when it does not understand you: only a local model makes that guess.
+With Claude or Codex, text that clearly holds a secret is not sent, and doubtful text needs a key press first. That check cannot catch everything. Jarvis also guesses less when it does not understand you: only a local model makes that guess.
 
-To free space, delete `writer.gguf` in `~/Library/Application Support/NudgeOS/models`, or the speech model in `~/Library/Application Support/hex/models` if you do not use Hex.
+To free space, delete `writer.gguf` in `~/Library/Application Support/Jarvis/models`, or the speech model in `~/Library/Application Support/hex/models` if you do not use Hex.
 
 ### Two permissions
 
@@ -77,13 +77,13 @@ macOS asks for each one the first time it is needed.
 | Microphone | hearing you | System Settings → Privacy & Security → Microphone |
 | Accessibility | typing for you, and replacing selected text | System Settings → Privacy & Security → Accessibility |
 
-If another app or macOS already uses ⌃Space, NudgeOS tells you when it starts. Free it in System Settings → Keyboard → Keyboard Shortcuts → Input Sources, or pick other keys: open the menu from the menu bar icon and type "shortcut for talk is control option space".
+If another app or macOS already uses ⌃Space, Jarvis tells you when it starts. Free it in System Settings → Keyboard → Keyboard Shortcuts → Input Sources, or pick other keys: open the menu from the menu bar icon and type "shortcut for talk is control option space".
 
 ### Optional: Claude and Codex
 
-Install [Claude Code](https://code.claude.com) or Codex and sign in to it in Terminal. NudgeOS uses that sign-in; it never sees your password or key.
+Install [Claude Code](https://code.claude.com) or Codex and sign in to it in Terminal. Jarvis uses that sign-in; it never sees your password or key.
 
-More than one account? Make `~/Library/Application Support/NudgeOS/accounts.txt`, one line each, with tabs between the three parts:
+More than one account? Make `~/Library/Application Support/Jarvis/accounts.txt`, one line each, with tabs between the three parts:
 
 ```text
 claude	Work	/Users/you/.claude-work
@@ -107,7 +107,7 @@ codex	Codex	/Users/you/.codex
    A browser page opens. Approve it.
 4. Say "my fitness".
 
-Do step 3 on every Mac where you want this. GoRun shares your challenges, not your progress; NudgeOS adds up the kilometres from Strava.
+Do step 3 on every Mac where you want this. GoRun shares your challenges, not your progress; Jarvis adds up the kilometres from Strava.
 
 ### Optional: login codes
 
@@ -123,7 +123,7 @@ Install the command line tool of [1Password](https://developer.1password.com/doc
 |---|---|
 | Hold ⌃Space, talk, let go | it does what you said |
 | Tap ⌃Space | the box: type to search, Return runs the marked row |
-| Esc | closes anything |
+| Esc | goes back one step; on the first page it closes. ← does the same in an empty line |
 
 If it misunderstands, tap ⌃Space and pick what you meant. For fixing text, tasks, usage, fitness and help it remembers your phrase.
 
@@ -204,14 +204,14 @@ A question that may hold something private waits for your choice:
 
 The local model is small. It can be wrong about facts.
 
-The menu shows who gets a question: "Ask your Mac" or "Ask Claude (online)". Before a question goes online, NudgeOS looks at it:
+The menu shows who gets a question: "Ask your Mac" or "Ask Claude (online)". Before a question goes online, Jarvis looks at it:
 
 - a card number, an ID, a key or "my PIN is …": nobody gets it
 - it may hold something private, such as "why is my wifi password…": you choose, with a key press, who sees it
 
 This looks for common words and patterns. It cannot catch everything, so think before you send.
 
-### Jarvis (beta): always listening
+### Talk without keys (beta)
 
 Say or type "always on". From then on you need no keys.
 
@@ -324,7 +324,7 @@ Good to know:
 
 <img src="pictures/pets.png" alt="Cat, dog, fox, panda, penguin, bunny, frog and dragon" width="560">
 
-**My fitness.** Say "my fitness": what to do today, then your challenges: done, left, and kilometres a day. After it worked once, NudgeOS also looks by itself once a day, so your pet knows. That is one small request to Claude; "health", then Daily fitness check turns it off.
+**My fitness.** Say "my fitness": what to do today, then your challenges: done, left, and kilometres a day. After it worked once, Jarvis also looks by itself once a day, so your pet knows. That is one small request to Claude; "health", then Daily fitness check turns it off.
 
 <img src="pictures/fitness.png" alt="What to do today, then a sample challenge: 35.5 of 60 km" width="560">
 
@@ -339,7 +339,7 @@ The first line is your plan for today. It comes from the challenge that ends fir
 
 "Usual" is your average on the days you moved. A plan above your usual is never more than you did in one day lately, or a quarter more than usual. The numbers are counted on your Mac, not by a model. If something hurts, rest.
 
-"My fitness" needs [GoRun and Strava](#optional-fitness-with-gorun-and-strava). NudgeOS does not read Apple Health and gives no medical advice.
+"My fitness" needs [GoRun and Strava](#optional-fitness-with-gorun-and-strava). Jarvis does not read Apple Health and gives no medical advice.
 
 ### Settings
 
@@ -358,9 +358,13 @@ The first line is your plan for today. It comes from the challenge that ends fir
 
 ### What's new
 
-After an update, "See what's new" is on top of the menu. It shows one new thing at a time, with "Try it". What you have seen is marked; only the rest comes back. "Skip what's new" ends it, and "what's new" opens the list again.
+After an update, "See what's new" is on top of the menu. It shows the newest things on one page. "Skip what's new" ends it.
 
-<img src="pictures/news.png" alt="Next, try it, back to the list, skip the rest" width="560">
+### The tour
+
+Say or type "take the tour". You do each thing once with your real keys: open the box, talk, fix a line, dictate, meet your pet. It takes about a minute. Enter skips a step, ← goes back, Esc closes.
+
+<img src="pictures/tour.png" alt="The tour: a cat, and the keys to press" width="560">
 
 ### The rest
 
@@ -374,7 +378,7 @@ After an update, "See what's new" is on top of the menu. It shows one new thing 
 
 ### Updates
 
-NudgeOS asks GitHub once a day for a new version, puts it in place and restarts when you are not using it. Then it tells you once what is new. Your permissions and your data stay.
+Jarvis asks GitHub once a day for a new version, puts it in place and restarts when you are not using it. Then it tells you once what is new. Your permissions and your data stay.
 
 Every version is signed with a key that is not on GitHub. The app checks that signature, never installs an older version, and goes back to the old one if the new one does not open. That version is then left alone.
 
@@ -387,9 +391,9 @@ A copy you built yourself without `sign-local.sh` does not update itself. Run th
 
 ### Backup
 
-There is no NudgeOS server. The backup is locked on your Mac, then saved in a `NudgeOS` folder in your own drive: Google Drive, iCloud Drive, Dropbox or OneDrive. The drive uploads it, so it is safe even if this Mac is lost.
+There is no Jarvis server. The backup is locked on your Mac, then saved in a `Jarvis` folder in your own drive: Google Drive, iCloud Drive, Dropbox or OneDrive. The drive uploads it, so it is safe even if this Mac is lost.
 
-1. Say **"set up backup"** and pick your drive. It lists the drives it finds on this Mac; Google Drive needs its own app from Google. macOS may ask once if NudgeOS can use the drive.
+1. Say **"set up backup"** and pick your drive. It lists the drives it finds on this Mac; Google Drive needs its own app from Google. macOS may ask once if Jarvis can use the drive.
 2. Choose a recovery password of at least 12 characters and write it down. **Without it nobody can open the backup, not even you.**
 
 From then on it runs once a day by itself and keeps the last 14 days.
@@ -405,14 +409,14 @@ From then on it runs once a day by itself and keeps the last 14 days.
 
 In the everyday backup: tasks, days, health nudges, shortcuts, settings, learned phrases and your accounts list. Private is never in it. After you change something in Private, say "back up private" again.
 
-**On a new Mac:** install NudgeOS, say "restore", then "restore private", then "set up backup".
+**On a new Mac:** install Jarvis, say "restore", then "restore private", then "set up backup".
 
 ### Sync: the same on every Mac
 
 1. On the first Mac say **"set up sync"**, pick your drive and choose a password. If this Mac has a backup, sync takes the backup's password.
 2. Wait until your drive has loaded, about a minute. On every other Mac say **"set up sync"**, pick **the same drive** and type **the same password**.
 
-macOS then asks once: *"NudgeOS" would like to find devices on your local network.* Press **Allow** on each Mac.
+macOS then asks once: *"Jarvis" would like to find devices on your local network.* Press **Allow** on each Mac.
 
 - **On the same network** a change shows on the other Macs in about a second. They talk directly, with no server.
 - **Elsewhere, or without Allow,** it goes through your drive, mostly in under a minute.
@@ -437,7 +441,7 @@ macOS then asks once: *"NudgeOS" would like to find devices on your local networ
 - A shortcut that **runs a program** asks you once on each Mac before it runs there.
 - The files in the drive are locked on your Mac first, with the same lock as the backup. The drive's company cannot read them.
 - "restore" with sync on only puts back what is missing. To go back fully, turn sync off first.
-- On the network, both Macs prove the password before anything is sent. Others get none of your things and cannot add any. They can see that a NudgeOS is there and your Mac's network name, as with AirDrop or shared printers, and when and how much two of them send.
+- On the network, both Macs prove the password before anything is sent. Others get none of your things and cannot add any. They can see that a Jarvis is there and your Mac's network name, as with AirDrop or shared printers, and when and how much two of them send.
 - Removed something by hand in a file and it came back? Remove it in the menu instead: a list that suddenly shrinks counts as damaged.
 - To have Private on another Mac, use "back up private" and "restore private".
 
@@ -454,7 +458,7 @@ Do this, and you should see that. Use made-up details.
 | 1 | Hold ⌃Space | the menu stays, with a red glow above it |
 | 2 | Say "what's next?" and let go | your tasks |
 | 3 | Tap ⌃Space, type `fit` | "My fitness" comes first; Return runs it |
-| 4 | Press Esc | everything closes |
+| 4 | Open "My tasks" from the menu, press Esc twice | first back to the menu, then it closes |
 | 5 | Hold ⌃Space and say nothing | "My ears missed that" in the bubble; the list stays |
 | 5b | Type a few words, then do 5 again | your words are still there |
 | 5c | Click the microphone, talk, click it again | the same as holding ⌃Space |
@@ -476,7 +480,8 @@ Do this, and you should see that. Use made-up details.
 | 5n | Say "Jarvis, add a task, buy milk", then talk to somebody | the task stays "Buy milk" |
 | 5o | Lock the Mac, say "Jarvis, my tasks", unlock | nothing happened |
 | 5p | Press ⌘, in the box, open Keys, click one, press ⌃⌥J | the new keys work at once |
-| 5q | Say "what's new", press Return until the end | "You have seen all of it" |
+| 5q | Say "take the tour" and do each step | the keys turn green, your pet cheers |
+| 5r | Close it, say "what's new" | "You have seen all of it" |
 
 ### Fix my text
 
@@ -562,7 +567,7 @@ Do this, and you should see that. Use made-up details.
 
 | # | Do this | You should see |
 |---|---|---|
-| 32 | Say "set up backup", pick your drive, choose a password | "Backed up to…", and a file `NudgeOS <date> ….nudgeosbackup` in that folder |
+| 32 | Say "set up backup", pick your drive, choose a password | "Backed up to…", and a file `Jarvis <date> ….jarvisbackup` in that folder |
 | 33 | Add a task, say "back up now", then "done with" that task | the task is gone |
 | 34 | Say "restore", pick the file, type the password | the task is back |
 | 35 | Do 34 with a wrong password | "Wrong password", nothing changed |
@@ -583,7 +588,7 @@ Do this, and you should see that. Use made-up details.
 ### For developers
 
 ```bash
-BLOOD=~/Library/Caches/nudgeos/hex/.toolchain/live-c816a996a/bin/blood
+BLOOD=~/Library/Caches/jarvis/hex/.toolchain/live-c816a996a/bin/blood
 export BLOOD_TOOLCHAIN=local
 $BLOOD test
 $BLOOD check
@@ -600,7 +605,7 @@ Some things need real hands, so do these on a Mac: 1, 5e to 5p, dictation into a
 
 ## 4. Where things are kept
 
-All in `~/Library/Application Support/NudgeOS`:
+All in `~/Library/Application Support/Jarvis`:
 
 | File | Holds |
 |---|---|
@@ -623,7 +628,7 @@ All in `~/Library/Application Support/NudgeOS`:
 
 The speech model is in `~/Library/Application Support/hex/models`, shared with [Hex](https://github.com/anomalyco/hex) if you use it.
 
-**To remove NudgeOS:** quit it from its menu bar icon, delete the app and that folder, and delete "NudgeOS Private", "NudgeOS Backup" and "NudgeOS Sync" in Keychain Access. This also deletes what you saved in Private.
+**To remove Jarvis:** quit it from its menu bar icon, delete the app and that folder, and delete "Jarvis Private", "Jarvis Backup" and "Jarvis Sync" in Keychain Access. This also deletes what you saved in Private.
 
 ---
 
@@ -631,10 +636,10 @@ The speech model is in `~/Library/Application Support/hex/models`, shared with [
 
 | You see | Do this |
 |---|---|
-| ⌃Space does nothing | open NudgeOS again: the box shows if it was running. Then see [Two permissions](#two-permissions) |
+| ⌃Space does nothing | open Jarvis again: the box shows if it was running. Then see [Two permissions](#two-permissions) |
 | It hears nothing | System Settings → Sound → Input, and the Microphone permission |
-| ⌃⌥F or dictation asks for Accessibility | switch NudgeOS on there, then try again |
+| ⌃⌥F or dictation asks for Accessibility | switch Jarvis on there, then try again |
 | "did not answer" from Claude or Codex | open it in Terminal and sign in again |
 | "is already taken" for a shortcut | pick other keys |
 
-Found a bug? [Open an issue](https://github.com/ayushlodhi11/nudgeos/issues). Leave out anything private.
+Found a bug? [Open an issue](https://github.com/ayushlodhi11/jarvis/issues). Leave out anything private.

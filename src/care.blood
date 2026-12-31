@@ -1,6 +1,6 @@
 /// Who may see a question. No list of words catches everything, so there are three answers: what is clearly a
 /// secret goes to nobody, what may hold one needs a key press before it leaves this Mac, the rest is free.
-namespace nudgeos
+namespace jarvis
 
 @derive(Copy, Eq)
 pub enum Care { Free, AskFirst, Nobody }

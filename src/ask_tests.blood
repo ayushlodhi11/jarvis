@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 test "asks to fix the copied text" {
     for s in ["Fix this sentence.", "fix this sentence for me", "Please fix this.", "Fix grammar.", "Can you fix the grammar, please?", "Correct this.", "Fix this message for me, please."] {
@@ -53,6 +53,9 @@ test "tasks by voice" {
     for w in ["What's next?", "What’s next", "Show my tasks.", "My tasks", "Can you list my tasks please?"] { assert understand(w) == Ask.List }
     assert understand("Add a task, call the bank tomorrow.") == Ask.Add("call the bank tomorrow")
     assert understand("Please add a task to call Priya") == Ask.Add("call Priya")
+    assert understand("Add a task, by blue paper.") == Ask.Add("Buy blue paper")
+    assert understand("Add a task by Friday send the report") == Ask.Add("by Friday send the report")
+    assert understand("Remind me by 5 to leave") == Ask.Add("by 5 to leave")
     assert understand("Remind me to pay rent on Friday") == Ask.Add("pay rent on Friday")
     assert understand("Add buy milk to my list.") == Ask.Add("buy milk")
     assert understand("Add a task") == Ask.Add("")

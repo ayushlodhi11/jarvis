@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 priv const SAMPLE: str = "C\tc1\tSample month\t100\tkm\tdistance\t2026-12-01\t2026-12-31\tcollaborative\tRun,Walk\nC\tc2\tOld one\t50\tkm\tdistance\t2026-11-01\t2026-11-30\trace\tRun\nR\t2026-12-01\nA\ta1\t2026-12-02\tRun\t80000\nA\ta1\t2026-12-02\tRun\t80000\nA\ta2\t2026-12-03\tWalk\t5640\nA\ta3\t2026-12-04\tYoga\t9000\nA\ta4\t2026-11-30\tRun\t9000"
 

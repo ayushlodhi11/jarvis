@@ -1,0 +1,23 @@
+namespace jarvis
+
+test "tour: only what this Mac can do" {
+    assert tour_steps(Able { news: false, hands_on: true, hears: true, writes: true }).len() == 6
+    let bare_mac = tour_steps(Able { news: false, hands_on: true, hears: false, writes: false })
+    assert bare_mac.len() == 3 && bare_mac[0] == "box" && bare_mac[1] == "pet" && bare_mac[2] == "end"
+    let news = tour_steps(Able { news: true, hands_on: false, hears: true, writes: true })
+    assert news.len() == 1 && news[0] == "news"
+}
+
+test "tour: keys as caps, also changed ones" {
+    let c = caps("⌃⇧Space")
+    assert c.len() == 3 && c[0] == "⌃" && c[1] == "⇧" && c[2] == "Space"
+    let p = tour_page(tour_steps(Able { news: false, hands_on: true, hears: true, writes: true }), 0, "key talk\t3 J\n", "Fox")
+    assert p.contains("⌥") && p.contains("J") && p.contains("Fox") && !p.contains("Space")
+    assert tour_page(tour_steps(Able { news: false, hands_on: true, hears: true, writes: true }), 6, "", "Cat").len() == 0
+}
+
+test "tour: news is short, however much there is" {
+    let cards: u64 = 0
+    for p in news_page(tour_page(tour_steps(Able { news: true, hands_on: false, hears: true, writes: true }), 0, "", "Cat"), "") { if p == "card" { cards = cards + 1 } }
+    assert cards == MOST_CARDS
+}

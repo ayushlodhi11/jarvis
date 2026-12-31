@@ -1,7 +1,7 @@
 /// Every coding AI's use, by hour, day, week, project, model and app. Pure: the numbers come from ccusage, which
 /// reads the AI tools' own files on this Mac. Facts, one per line, split by tabs: kind, name, tokens, cents.
 ///   H hour today   D day   W week   P project (7 days)   M model (7 days)   A app (30 days)
-namespace nudgeos
+namespace jarvis
 
 pub const PAGE: str = "\u{1e}"
 pub const TITLE: str = "\u{1f}"

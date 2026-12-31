@@ -21,7 +21,7 @@
 #include <sys/un.h>
 #include "transcribe.h"
 
-enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER, EV_HEARD, EV_TAPED, EV_EARLY, EV_SET, EV_SETTINGS, EV_LIVE };
+enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER, EV_HEARD, EV_TAPED, EV_EARLY, EV_SET, EV_SETTINGS, EV_LIVE, EV_TOUR, EV_AWAY };
 #define RATE 16000
 #define MAX_SAMPLES (RATE * 181)
 #define MIN_SAMPLES (RATE / 5)
@@ -94,6 +94,11 @@ void nos_pet(const uint8_t *kind, size_t n);
 void nos_pose(const uint8_t *pose, size_t n, uint64_t offer);
 void nos_bubble(const uint8_t *text, size_t n);
 void nos_hint(const uint8_t *text, size_t n);
+void nos_can_back(uint64_t on);
+void nos_tour(const uint8_t *page, size_t n);
+void nos_tour_done(const uint8_t *praise, size_t n);
+uint64_t nos_tour_did(uint8_t *out, size_t cap);
+uint64_t nos_on_tour(void);
 void nos_card(const uint8_t *text, size_t n);
 uint64_t nos_attached(uint8_t *out, size_t cap, uint64_t *size);
 int64_t nos_minute(void);
@@ -143,6 +148,8 @@ static NSString *answer = @"";
 static NSMutableArray<NSNumber *> *queue;
 static uint64_t job; // the newest work asked for; older answers are dropped
 
+static bool back_step; // Esc goes back a step instead of closing
+
 static NSPasteboard *board(void) { return test_board ?: NSPasteboard.generalPasteboard; }
 static EventHotKeyRef escRef;
 static AVAudioEngine *engine;
@@ -171,6 +178,109 @@ static void post(int ev) {
 // ---- panel
 
 // The pet: drawn by the system's web view from two files inside the app, with no way out to the internet.
+// ---- motion
+
+// One clock for everything that moves, running only while something does. Off in test runs and when the Mac asks for less motion.
+static bool no_motion(void) { return test_board || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+static double now_s(void) { return CACurrentMediaTime(); }
+static CGFloat eased(double t) { t = 1 - MIN(1, MAX(0, t)); return 1 - t * t * t; }
+static bool move_all(void); // draws one step, and says whether anything still moves
+static NSTimer *mover;
+static void move_on(void) {
+    if (mover || no_motion()) return;
+    mover = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *t) { if (!move_all()) { [t invalidate]; mover = nil; } }];
+    [NSRunLoop.mainRunLoop addTimer:mover forMode:NSRunLoopCommonModes];
+}
+// A window comes in: it fades up while its content springs to full size.
+static void come_in(NSWindow *w, CGFloat from) {
+    if (no_motion()) { w.alphaValue = 1; return; }
+    w.alphaValue = 0;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) { c.duration = 0.13; w.animator.alphaValue = 1; } completionHandler:^{ [w invalidateShadow]; }];
+    CALayer *l = w.contentView.layer;
+    CGSize z = l.bounds.size;
+    CATransform3D small = CATransform3DMakeTranslation(z.width / 2 * (1 - from), z.height * (1 - from), 0); // grows from its top edge
+    CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"transform"];
+    a.fromValue = [NSValue valueWithCATransform3D:CATransform3DScale(small, from, from, 1)];
+    a.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    a.mass = 1; a.stiffness = 420; a.damping = 26;
+    a.duration = MIN(0.6, a.settlingDuration);
+    [l addAnimation:a forKey:@"come"];
+}
+
+// Light running round the edge while it listens or thinks. The window server turns it, so it stays smooth under load.
+@interface NosHalo : NSView
+@property int state; // 0 off, 1 listening, 2 working
+@property CAGradientLayer *light;
+@property CAShapeLayer *ring;
+@end
+@implementation NosHalo
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
+- (void)shape {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGRect b = self.bounds;
+    self.ring.frame = b;
+    CGPathRef line = CGPathCreateWithRoundedRect(CGRectInset(b, 1.5, 1.5), 16.5, 16.5, NULL);
+    self.ring.path = line;
+    CGPathRelease(line);
+    CGFloat d = hypot(b.size.width, b.size.height) + 8;
+    self.light.bounds = CGRectMake(0, 0, d, d);
+    self.light.position = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+    [CATransaction commit];
+}
+- (void)setFrameSize:(NSSize)z { [super setFrameSize:z]; if (self.light) [self shape]; }
+- (void)glow:(int)state {
+    if (no_motion() || state == self.state) return;
+    if (!self.light) {
+        self.wantsLayer = YES;
+        self.light = [CAGradientLayer layer];
+        self.light.type = kCAGradientLayerConic;
+        self.light.startPoint = CGPointMake(0.5, 0.5);
+        self.light.endPoint = CGPointMake(0.5, 0);
+        self.ring = [CAShapeLayer layer];
+        self.ring.fillColor = NULL;
+        self.ring.strokeColor = NSColor.whiteColor.CGColor;
+        self.ring.lineWidth = 2.5;
+        self.ring.shadowColor = NSColor.whiteColor.CGColor;
+        self.ring.shadowOffset = CGSizeZero;
+        self.ring.shadowRadius = 9;
+        self.ring.shadowOpacity = 0.9;
+        [self.layer addSublayer:self.light];
+        self.layer.mask = self.ring;
+        self.layer.opacity = 0;
+        [self shape];
+    }
+    self.state = state;
+    if (state) {
+        NSArray *warm = @[@0xFF5F6D, @0xFFB25E, @0xFF7AC6, @0xB26BFF, @0xFF5F6D], *cool = @[@0x7C6BFF, @0x36C9FF, @0x4BE3B1, @0xC77BFF, @0x7C6BFF];
+        NSMutableArray *c = [NSMutableArray new];
+        for (NSNumber *n in state == 1 ? warm : cool) [c addObject:(id)[NSColor colorWithSRGBRed:((n.intValue >> 16) & 255) / 255.0 green:((n.intValue >> 8) & 255) / 255.0 blue:(n.intValue & 255) / 255.0 alpha:1].CGColor];
+        self.light.colors = c;
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        a.fromValue = @0;
+        a.toValue = @(-2 * M_PI);
+        a.duration = state == 1 ? 5 : 1.9;
+        a.repeatCount = HUGE_VALF;
+        [self.light addAnimation:a forKey:@"turn"];
+    }
+    CGFloat to = state ? (state == 1 ? 0.6 : 0.95) : 0;
+    CABasicAnimation *f = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    f.fromValue = @((self.layer.presentationLayer ?: self.layer).opacity);
+    f.toValue = @(to);
+    f.duration = 0.35;
+    self.layer.opacity = to;
+    [self.layer addAnimation:f forKey:@"fade"];
+    if (!state) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (!self.state) [self.light removeAnimationForKey:@"turn"]; });
+}
+- (void)loud:(CGFloat)v { // brighter with the voice
+    if (self.state != 1) return;
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:0.08];
+    self.layer.opacity = 0.55 + 0.45 * MIN(1, v);
+    [CATransaction commit];
+}
+@end
+
 static NSString *dropped; // a file let go on the box, waiting to be read
 static NSString *pet_kind = @"Cat";
 @interface NosPet : NSView <WKNavigationDelegate>
@@ -178,6 +288,7 @@ static NSString *pet_kind = @"Cat";
 @property(copy) NSString *want;
 @property BOOL ready;
 @property int click;
+@property NSPoint saw;
 @end
 @implementation NosPet
 - (BOOL)isFlipped { return YES; }
@@ -197,8 +308,8 @@ static NSString *pet_kind = @"Cat";
     NSString *(^file)(NSString *) = ^(NSString *n) { return [NSString stringWithContentsOfFile:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:n] encoding:NSUTF8StringEncoding error:nil] ?: @""; };
     [self.web loadHTMLString:[NSString stringWithFormat:@"<!DOCTYPE html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'\">"
         "<style>%@ html,body{margin:0;height:100%%;overflow:hidden;background:none}body{display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;box-sizing:border-box}svg{overflow:visible}</style><body><script>%@\n"
-        "let t;function put(k,p){document.body.innerHTML=petSvg(k,p,%d)}function go(k,p,c){clearTimeout(t);if(c){put(k,'come');t=setTimeout(()=>put(k,p),1900)}else put(k,p)}</script>",
-        file(@"pets.css"), file(@"pets.js"), (int)(self.bounds.size.height * 0.72)] baseURL:nil];
+        "let P,K,t;const S=%d;window.PET_TEST=%d;function go(k,p,c){clearTimeout(t);if(!P||K!==k){if(P)P.stop();document.body.textContent='';P=makePet(document.body,k,S);K=k}if(c){P.come();t=setTimeout(()=>P.pose(p),1700)}else P.pose(p);if(window.PET_TEST)P.at(1400)}function gone(){clearTimeout(t);if(P)P.stop();P=null;document.body.textContent=''}</script>",
+        file(@"pets.css"), file(@"pets.js"), (int)(self.bounds.size.height * 0.8), test_board ? 1 : 0] baseURL:nil];
 }
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { (void)w; (void)n; self.ready = YES; if (self.want) [self.web evaluateJavaScript:self.want completionHandler:nil]; }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { (void)w; [self.web removeFromSuperview]; self.web = nil; self.ready = NO; if (self.window.visible) [self begin]; }
@@ -210,7 +321,18 @@ static NSString *pet_kind = @"Cat";
     self.want = [NSString stringWithFormat:@"go('%@','%@',%d)", pet_kind, pose, comes && !test_board];
     if (!self.web) [self begin]; else if (self.ready) [self.web evaluateJavaScript:self.want completionHandler:nil];
 }
-- (void)leave { self.want = nil; if (self.ready) [self.web evaluateJavaScript:@"clearTimeout(t);document.body.innerHTML=''" completionHandler:nil]; }
+- (void)hears:(CGFloat)v { if (self.ready && self.want) [self.web evaluateJavaScript:[NSString stringWithFormat:@"P&&P.level(%.2f)", MIN(1, MAX(0, v))] completionHandler:nil]; }
+// The eyes follow the pointer, a few times a second and only when it moved.
+- (void)watch {
+    if (!self.ready || !self.want || !self.window.visible) return;
+    NSRect f = [self.window convertRectToScreen:[self convertRect:self.bounds toView:nil]];
+    NSPoint m = NSEvent.mouseLocation;
+    if (hypot(m.x - self.saw.x, m.y - self.saw.y) < 3) return;
+    self.saw = m;
+    CGFloat x = (m.x - NSMidX(f)) / 420, y = (NSMidY(f) - m.y) / 320;
+    [self.web evaluateJavaScript:[NSString stringWithFormat:@"P&&P.look(%.2f,%.2f)", MIN(1, MAX(-1, x)), MIN(1, MAX(-1, y))] completionHandler:nil];
+}
+- (void)leave { self.want = nil; if (self.ready) [self.web evaluateJavaScript:@"gone()" completionHandler:nil]; }
 @end
 
 static NSButton *small_button(NSString *title, id target, SEL does, NSView *in) {
@@ -277,6 +399,8 @@ static NSButton *small_button(NSString *title, id target, SEL does, NSView *in) 
 @property NSTextField *field;
 @property NSButton *mic, *clip, *did, *later;
 @property CGFloat top;
+@property NosHalo *halo;
+@property double said_at; // when these words came, for the way they appear
 @end
 @implementation NosBox
 - (BOOL)isFlipped { return YES; }
@@ -303,7 +427,7 @@ static NSButton *small_button(NSString *title, id target, SEL does, NSView *in) 
     CGFloat y = NSMaxY(self.words.frame) + 6;
     [self.did setFrameOrigin:NSMakePoint(b.origin.x + 14, y)];
     [self.later setFrameOrigin:NSMakePoint(NSMaxX(self.did.frame) + 6, y)];
-    self.pet.frame = NSMakeRect(4, 6, 104, 86);
+    self.pet.frame = NSMakeRect(0, 2, 112, 92);
     for (NSView *v in @[self.field, self.mic, self.clip, self.list, self.fade]) v.hidden = !self.open;
     self.field.frame = NSMakeRect(22, self.top + 8, BOX_W - 22 - 88, 30);
     self.mic.frame = NSMakeRect(BOX_W - 82, self.top + 6, 32, 32);
@@ -312,7 +436,29 @@ static NSButton *small_button(NSString *title, id target, SEL does, NSView *in) 
     self.fade.frame = NSMakeRect(18, self.top + FIELD_H + LIST_H - 40, BOX_W - 36, 40);
     self.fade.needsDisplay = YES;
     [self setNeedsDisplay:YES];
-    return self.open ? self.top + FIELD_H + LIST_H + 8 : self.top;
+    CGFloat h = self.open ? self.top + FIELD_H + LIST_H + 8 : self.top;
+    self.halo.frame = NSMakeRect(0, 0, BOX_W, h);
+    [self reveal];
+    return h;
+}
+// Words come in one after another, quickly. Long text and private text are simply there.
+- (BOOL)reveal {
+    NSTextStorage *t = ((NSTextView *)self.words.documentView).textStorage;
+    if (!self.said_at || !t.length) return NO;
+    double age = now_s() - self.said_at;
+    NSColor *ink = self.oops ? [NSColor colorWithRed:1 green:0.89 blue:0.66 alpha:1] : NSColor.whiteColor;
+    __block NSUInteger n = 0;
+    NSString *s = t.string;
+    NSMutableArray<NSValue *> *each = [NSMutableArray new];
+    [s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByWords | NSStringEnumerationSubstringNotRequired usingBlock:^(NSString *w, NSRange a, NSRange all, BOOL *stop) { (void)w; (void)a; (void)stop; [each addObject:[NSValue valueWithRange:all]]; n++; }];
+    double step = n ? MIN(0.028, 0.32 / n) : 0;
+    bool more = age < step * n + 0.2;
+    [t beginEditing];
+    [t addAttribute:NSForegroundColorAttributeName value:more ? [ink colorWithAlphaComponent:eased(age / 0.2)] : ink range:NSMakeRange(0, t.length)];
+    if (more) for (NSUInteger i = 0; i < n; i++) [t addAttribute:NSForegroundColorAttributeName value:[ink colorWithAlphaComponent:eased((age - step * i) / 0.2)] range:each[i].rangeValue];
+    [t endEditing];
+    if (!more) self.said_at = 0;
+    return more;
 }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
@@ -361,6 +507,7 @@ static NSButton *small_button(NSString *title, id target, SEL does, NSView *in) 
 static NosPanel *panel;
 static bool picking; // a file window of ours is open
 static NosBox *view;
+static bool pages_step(void);
 
 // Escape is ours only while something of ours is on screen.
 static void grab_esc(void) {
@@ -369,29 +516,85 @@ static void grab_esc(void) {
     RegisterEventHotKey(kVK_Escape, 0, ident, GetApplicationEventTarget(), 0, &escRef);
 }
 
+#define SIGN_W 220
+#define SIGN_H 74
+#define MIDDLE 44 // the light sits here, above its caption
 // The listening sign: a small glowing capsule in the manner of Hex's, red while listening, blue while working.
 @interface NosSign : NSView
-@property int state;
+@property int state; // 1 listening, 2 working, 3 done
 @property CGFloat wide, loud;
+@property double since;
 @end
 @implementation NosSign
+// What a long wait says under the light, so it never looks stuck.
+- (void)caption:(NSString *)t alpha:(CGFloat)a {
+    NSDictionary *f = @{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.92 * a]};
+    NSSize z = [t sizeWithAttributes:f];
+    NSRect r = NSMakeRect(NSMidX(self.bounds) - z.width / 2 - 11, 2, z.width + 22, z.height + 8);
+    [[NSColor colorWithWhite:0.09 alpha:0.95 * a] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:r.size.height / 2 yRadius:r.size.height / 2] fill];
+    [t drawAtPoint:NSMakePoint(r.origin.x + 11, r.origin.y + 4) withAttributes:f];
+}
+// Done: the capsule closes into a green dot, the tick draws itself, and a few sparks fly off.
+- (void)tick:(double)age {
+    CGFloat in = eased(age / 0.18), out = 1 - eased((age - 0.75) / 0.25), pop = 1 + 0.22 * sin(M_PI * MIN(1, age / 0.3));
+    NSPoint m = NSMakePoint(NSMidX(self.bounds), MIDDLE);
+    NSColor *green = [NSColor colorWithSRGBRed:0.2 green:0.82 blue:0.5 alpha:in * out];
+    CGFloat d = 11 * pop;
+    CGContextRef c = NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(c);
+    CGContextSetShadowWithColor(c, CGSizeZero, 10, [green colorWithAlphaComponent:0.7 * out].CGColor);
+    [green setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(m.x - d, m.y - d, 2 * d, 2 * d)] fill];
+    CGContextRestoreGState(c);
+    CGFloat k = eased((age - 0.1) / 0.22) * 14;
+    NSBezierPath *t = [NSBezierPath bezierPath];
+    [t moveToPoint:NSMakePoint(m.x - 5, m.y)];
+    [t lineToPoint:NSMakePoint(m.x - 1.5, m.y - 3.6)];
+    [t lineToPoint:NSMakePoint(m.x + 5, m.y + 4)];
+    CGFloat dash[] = {k, 40};
+    [t setLineDash:dash count:2 phase:0];
+    t.lineWidth = 2.2;
+    t.lineCapStyle = NSLineCapStyleRound;
+    t.lineJoinStyle = NSLineJoinStyleRound;
+    [[NSColor colorWithWhite:1 alpha:out] setStroke];
+    if (k > 0) [t stroke];
+    CGFloat fly = eased((age - 0.12) / 0.5);
+    if (fly > 0) for (int i = 0; i < 8; i++) {
+        CGFloat a = i * M_PI / 4 + 0.3, far = 13 + 13 * fly * (i % 2 ? 1 : 0.75), size = 1.9 * (1 - fly) + 0.3;
+        [[NSColor colorWithHue:0.38 + 0.06 * (i % 3) saturation:0.5 brightness:1 alpha:(1 - fly) * out] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(m.x + cos(a) * far - size, m.y + sin(a) * far - size, 2 * size, 2 * size)] fill];
+    }
+}
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     if (!self.state) return;
     pthread_mutex_lock(&lock);
     CGFloat lv = test_board ? 0.12 : level;
     pthread_mutex_unlock(&lock);
+    double age = now_s() - self.since;
+    if (self.state == 3) { [self tick:test_board ? 0.4 : age]; return; }
     bool on = self.state == 1;
     CGFloat avg = on ? MIN(1, lv * 3) : 0, peak = on ? MIN(1, lv * 5) : 0;
-    self.loud += (avg - self.loud) * 0.5;
+    self.loud += (avg - self.loud) * (avg > self.loud ? 0.35 : 0.12); // quick to rise, slow to fall
     CGFloat goal = on ? 56 : 16;
-    self.wide = test_board ? goal : self.wide + (goal - self.wide) * 0.4;
+    self.wide = test_board ? goal : self.wide + (goal - self.wide) * 0.22;
     avg = test_board ? avg : self.loud;
     NSColor *base = on ? NSColor.redColor : NSColor.blueColor, *black = NSColor.blackColor;
     CGContextRef c = NSGraphicsContext.currentContext.CGContext;
-    NSRect r = NSMakeRect(NSMidX(self.bounds) - self.wide / 2, NSMidY(self.bounds) - 8, self.wide, 16);
+    NSRect r = NSMakeRect(NSMidX(self.bounds) - self.wide / 2, MIDDLE - 8, self.wide, 16);
     NSBezierPath *cap = [NSBezierPath bezierPathWithRoundedRect:r xRadius:8 yRadius:8];
     CGFloat beat = on ? 0 : 0.25 + 0.25 * sin(CACurrentMediaTime() * 8);
+    // rings of sound leave it while someone talks
+    if (on && !no_motion()) for (int i = 0; i < 3; i++) {
+        double t = fmod(age * 0.9 + i / 3.0, 1);
+        CGFloat out = 14 * t, a = 0.5 * (1 - t) * MIN(1, avg * 1.6);
+        if (a < 0.02) continue;
+        NSBezierPath *w = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, -out, -out) xRadius:8 + out yRadius:8 + out];
+        w.lineWidth = 1.4;
+        [[NSColor colorWithSRGBRed:1 green:0.35 blue:0.4 alpha:a] setStroke];
+        [w stroke];
+    }
     // the body, with its glow
     CGContextSaveGState(c);
     CGContextSetShadowWithColor(c, CGSizeZero, on ? 12 : 8, [base colorWithAlphaComponent:on ? avg : 0.5].CGColor);
@@ -424,15 +627,24 @@ static void grab_esc(void) {
     [[[base blendedColorWithFraction:0.1 ofColor:NSColor.whiteColor] colorWithAlphaComponent:0.6] setStroke];
     cap.lineWidth = 1;
     [cap stroke];
+    // working: three lights chase each other round it
+    if (!on && !no_motion()) for (int i = 0; i < 3; i++) for (int k = 0; k < 7; k++) {
+        double a = age * 4.4 + i * 2 * M_PI / 3 - k * 0.13;
+        CGFloat far = 17 + 1.5 * sin(age * 3 + i), size = 2.6 - k * 0.32;
+        [[NSColor colorWithHue:i == 0 ? 0.52 : i == 1 ? 0.7 : 0.42 saturation:0.62 brightness:1 alpha:0.95 - k * 0.13] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(r) + cos(a) * far - size, MIDDLE + sin(a) * far * 0.72 - size, 2 * size, 2 * size)] fill];
+    }
+    if (!on && age > 3) [self caption:age > 9 ? @"Waking the model. Esc stops" : @"Still working. Esc stops" alpha:eased((age - 3) / 0.3)];
 }
 @end
 
 static NSPanel *sign_panel;
 static NosSign *sign;
+static void show_halo(int state) { [view.halo glow:state == 3 ? 0 : state]; }
 
 void nos_sign(uint64_t state) {
     if (!sign) {
-        sign_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 140, 60) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        sign_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, SIGN_W, SIGN_H) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                   backing:NSBackingStoreBuffered defer:NO];
         sign_panel.level = NSStatusWindowLevel + 1;
         sign_panel.opaque = NO;
@@ -441,26 +653,47 @@ void nos_sign(uint64_t state) {
         sign_panel.hidesOnDeactivate = NO;
         sign_panel.hasShadow = NO;
         sign_panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-        sign = [[NosSign alloc] initWithFrame:NSMakeRect(0, 0, 140, 60)];
+        sign = [[NosSign alloc] initWithFrame:NSMakeRect(0, 0, SIGN_W, SIGN_H)];
         sign_panel.contentView = sign;
     }
     if (state == 1) { sign.wide = 16; sign.loud = 0; }
+    if (!state && sign.state == 3 && !no_motion()) return; // the tick ends by itself
+    if (sign.state == 1 && state != 1) [view.pet hears:0]; // the voice ended, so the pet calms down
+    if ((int)state != sign.state) sign.since = now_s();
     sign.state = (int)state;
-    if (!state) { [sign_panel orderOut:nil]; return; }
+    show_halo((int)state);
+    if (!state || (state == 3 && no_motion() && !test_board)) { sign.state = 0; [sign_panel orderOut:nil]; return; }
     NSRect s = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
-    [sign_panel setFrameOrigin:NSMakePoint(NSMidX(s) - 70, NSMaxY(s) - 120 - 8)]; // the menu starts 120 below the top
+    [sign_panel setFrameOrigin:NSMakePoint(NSMidX(s) - SIGN_W / 2, NSMaxY(s) - 120 - 8 + 30 - MIDDLE)]; // the menu starts 120 below the top
     [sign setNeedsDisplay:YES];
     if (test_board) return;
     [sign_panel orderFrontRegardless];
-    grab_esc();
+    move_on();
+    if (state != 3) grab_esc();
 }
 
 static void place(NSView *content, CGFloat h) {
     if (panel.contentView != content) panel.contentView = content;
     NSRect screen = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
     CGFloat w = BOX_W, top = NSMaxY(screen) - 120;
-    [panel setFrame:NSMakeRect(NSMidX(screen) - w / 2, top - h, w, h) display:YES];
+    NSRect to = NSMakeRect(NSMidX(screen) - w / 2, top - h, w, h), was = panel.frame;
+    // On screen it grows or shrinks in one move, with its top edge fixed.
+    if (panel.visible && !no_motion() && !NSEqualRects(was, to) && was.size.width == w && fabs(NSMaxY(was) - top) < 1)
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+            c.duration = 0.24;
+            c.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.9 :0.25 :1];
+            [panel.animator setFrame:to display:YES];
+        } completionHandler:^{ [panel invalidateShadow]; }];
+    else [panel setFrame:to display:YES];
     grab_esc();
+}
+
+// To the front, with its entrance when it was not there yet.
+static void bring(void) {
+    bool fresh = !panel.visible;
+    if (fresh) come_in(panel, 0.93);
+    [panel orderFrontRegardless];
+    move_on();
 }
 
 // ---- menu
@@ -480,6 +713,8 @@ static void guard_field(void);
 @property(copy) NSArray<NSArray<NSString *> *> *rows;
 @property NSInteger at;
 @property NSTextField *field;
+@property double shown_at; // when these rows came
+@property CGFloat glide, speed; // where the choice is drawn while it slides to its row
 @end
 @implementation NosMenu
 - (BOOL)isFlipped { return YES; }
@@ -495,21 +730,36 @@ static void guard_field(void);
     CGFloat y = [self convertPoint:e.locationInWindow fromView:nil].y - TOP_H;
     return y < 0 ? -1 : (NSInteger)(y / ROW_H);
 }
+// One step of the slide and of the rows coming in.
+- (BOOL)step {
+    CGFloat to = ROW_H * self.at;
+    if (self.at < 0) { self.glide = -1; self.speed = 0; }
+    else if (self.glide < 0) self.glide = to;
+    self.speed = (self.speed + (to - self.glide) * 0.16) * 0.62;
+    self.glide += self.speed;
+    bool sliding = self.at >= 0 && (fabs(self.speed) > 0.05 || fabs(to - self.glide) > 0.3);
+    if (!sliding && self.at >= 0) { self.glide = to; self.speed = 0; }
+    bool coming = self.shown_at && now_s() - self.shown_at < 0.55;
+    if (!coming) self.shown_at = 0;
+    [self setNeedsDisplay:YES];
+    return sliding || coming;
+}
 - (void)mouseMoved:(NSEvent *)e {
     NSInteger i = [self rowAt:e];
-    if ([self ready:i] && i != self.at) { self.at = i; [self setNeedsDisplay:YES]; }
+    if ([self ready:i] && i != self.at) { self.at = i; [self setNeedsDisplay:YES]; move_on(); }
 }
 - (void)mouseDown:(NSEvent *)e { NSInteger i = [self rowAt:e]; if ([self ready:i]) [self pick:i]; }
 - (void)pick:(NSInteger)i { picked_row = (uint64_t)i + 1; picked = self.field.stringValue; post(EV_CHOSEN); }
 - (void)move:(NSInteger)by {
     NSInteger i = self.at;
     do { i += by; } while (i >= 0 && i < (NSInteger)self.rows.count && ![self ready:i]);
-    if ([self ready:i]) { self.at = i; [self setNeedsDisplay:YES]; [self scrollRectToVisible:NSMakeRect(0, TOP_H + ROW_H * i - 6, 10, ROW_H + 12)]; }
+    if ([self ready:i]) { self.at = i; [self setNeedsDisplay:YES]; move_on(); [self scrollRectToVisible:NSMakeRect(0, TOP_H + ROW_H * i - 6, 10, ROW_H + 12)]; }
 }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)t doCommandBySelector:(SEL)sel {
     (void)c;
     if (sel == @selector(moveUp:)) { [self move:-1]; return YES; }
     if (sel == @selector(moveDown:)) { [self move:1]; return YES; }
+    if (sel == @selector(moveLeft:) && back_step && !t.string.length) { post(EV_ESC); return YES; }
     if (sel == @selector(insertNewline:)) {
         if (t.hasMarkedText) return NO;
         if ([self ready:self.at]) { [self pick:self.at]; return YES; }
@@ -529,20 +779,31 @@ static void guard_field(void);
 }
 - (void)controlTextDidChange:(NSNotification *)n { (void)n; guard_field(); post(EV_TYPED); }
 - (void)drawRect:(NSRect)dirty {
-    (void)dirty;
     NSRect b = self.bounds;
     NSMutableParagraphStyle *cut = [NSMutableParagraphStyle new];
     cut.lineBreakMode = NSLineBreakByTruncatingTail;
     NSMutableParagraphStyle *right = [cut mutableCopy];
     right.alignment = NSTextAlignmentRight;
     CGFloat w = b.size.width;
+    bool calm = no_motion();
+    double age = self.shown_at && !calm ? now_s() - self.shown_at : 9;
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    if ([self ready:self.at]) {
+        CGFloat y = TOP_H + (calm || self.glide < 0 ? ROW_H * self.at : self.glide), pull = calm ? 0 : MIN(5, fabs(self.speed) * 0.5);
+        NSBezierPath *bar = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(NSMakeRect(10, y, w - 20, ROW_H), pull * 0.7, -pull * 0.4) xRadius:9 yRadius:9];
+        CGFloat a = eased(age / 0.25);
+        [[[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:0.48 green:0.42 blue:1 alpha:0.38 * a] endingColor:[NSColor colorWithSRGBRed:0.2 green:0.72 blue:0.95 alpha:0.2 * a]] drawInBezierPath:bar angle:0];
+        [[NSColor colorWithWhite:1 alpha:0.1 * a] setStroke];
+        [bar stroke];
+    }
     for (NSInteger i = 0; i < (NSInteger)self.rows.count; i++) {
         NSRect r = NSMakeRect(10, TOP_H + ROW_H * i, w - 20, ROW_H);
+        if (!NSIntersectsRect(NSInsetRect(r, 0, -14), dirty)) continue;
         BOOL on = [self ready:i];
-        if (on && i == self.at) {
-            [[NSColor colorWithWhite:1 alpha:0.16] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:9 yRadius:9] fill];
-        }
+        CGFloat here = eased((age - 0.024 * MIN(i, 10)) / 0.28);
+        CGContextSaveGState(ctx);
+        CGContextSetAlpha(ctx, here);
+        CGContextTranslateCTM(ctx, 0, 12 * (1 - here));
         // The name comes first: the hint gets what is left, and at least a third.
         CGFloat want = ceil([self.rows[i][1] sizeWithAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13]}].width) + 4;
         CGFloat name = ceil([self.rows[i][0] sizeWithAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:16]}].width) + 4;
@@ -551,11 +812,32 @@ static void guard_field(void);
             NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:on ? 1 : 0.5], NSParagraphStyleAttributeName: cut}];
         [self.rows[i][1] drawInRect:NSMakeRect(24 + left + 8, r.origin.y + 9, w - 56 - left, 20) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13],
             NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:on ? 0.65 : 0.5], NSParagraphStyleAttributeName: right}];
+        CGContextRestoreGState(ctx);
     }
 }
 @end
 
 static NosMenu *menu;
+
+static bool move_all(void) {
+    bool more = false;
+    if (sign.state) {
+        [sign setNeedsDisplay:YES];
+        more = true;
+        if (sign.state == 3 && now_s() - sign.since > 1) { sign.state = 0; [sign_panel orderOut:nil]; }
+        if (sign.state == 1) {
+            static int beat;
+            [view.halo loud:sign.loud * 1.4];
+            if (++beat % 5 == 0) [view.pet hears:sign.loud * 1.4];
+        }
+    }
+    if (panel.visible && panel.contentView == view) {
+        if (view.open && [menu step]) more = true;
+        if ([view reveal]) more = true;
+    }
+    if (pages_step()) more = true;
+    return more;
+}
 
 // While something private is typed, ordinary screenshots and screen sharing do not see the box.
 static void guard_field(void) {
@@ -566,9 +848,28 @@ static void guard_field(void) {
 // Pages turned with the arrow keys: the short answer first, details one key away.
 @interface NosPages : NSView
 @property(copy) NSArray<NSArray<NSString *> *> *all;
-@property NSUInteger at;
+@property(nonatomic) NSUInteger at;
+@property double turned_at;
+@property CGFloat side, tab_x;
 @end
 @implementation NosPages
+@synthesize at = _at;
+- (void)setAt:(NSUInteger)i {
+    if (i == _at) return;
+    self.side = i > _at ? 1 : -1;
+    _at = i;
+    self.turned_at = now_s();
+    move_on();
+}
+- (BOOL)step {
+    CGFloat to = [self tab:self.at].origin.x;
+    if (self.tab_x < 1) self.tab_x = to;
+    self.tab_x += (to - self.tab_x) * 0.28;
+    bool more = fabs(to - self.tab_x) > 0.4 || (self.turned_at && now_s() - self.turned_at < 0.3);
+    if (!more) { self.tab_x = to; self.turned_at = 0; }
+    [self setNeedsDisplay:YES];
+    return more;
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
@@ -597,19 +898,28 @@ static void guard_field(void) {
     [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:18 yRadius:18] fill];
     NSMutableParagraphStyle *mid = [NSMutableParagraphStyle new];
     mid.alignment = NSTextAlignmentCenter;
+    NSRect mark = [self tab:self.at];
+    if (!no_motion() && self.tab_x > 0) mark.origin.x = self.tab_x;
+    [[NSColor colorWithSRGBRed:0.48 green:0.42 blue:1 alpha:0.36] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:mark xRadius:8 yRadius:8] fill];
     for (NSUInteger i = 0; i < self.all.count; i++) {
         NSRect t = [self tab:i];
-        if (i == self.at) { [[NSColor colorWithWhite:1 alpha:0.16] setFill]; [[NSBezierPath bezierPathWithRoundedRect:t xRadius:8 yRadius:8] fill]; }
         [self.all[i][0] drawInRect:NSOffsetRect(t, 0, 4) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13 weight:i == self.at ? NSFontWeightSemibold : NSFontWeightRegular],
             NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:i == self.at ? 1 : 0.6], NSParagraphStyleAttributeName: mid}];
     }
-    [self.all[self.at][1] drawWithRect:NSMakeRect(24, 58, 572, self.bounds.size.height - 98) options:NSStringDrawingUsesLineFragmentOrigin attributes:self.font];
-    [@"← → more      ⌘C copy      Esc close" drawInRect:NSMakeRect(24, self.bounds.size.height - 30, 572, 18) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12],
+    CGFloat here = self.turned_at && !no_motion() ? eased((now_s() - self.turned_at) / 0.28) : 1;
+    CGContextRef c = NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(c);
+    CGContextSetAlpha(c, here);
+    [self.all[self.at][1] drawWithRect:NSMakeRect(24 + 26 * self.side * (1 - here), 58, 572, self.bounds.size.height - 98) options:NSStringDrawingUsesLineFragmentOrigin attributes:self.font];
+    CGContextRestoreGState(c);
+    [(back_step ? @"← → more      ⌘C copy      Esc back" : @"← → more      ⌘C copy      Esc close") drawInRect:NSMakeRect(24, self.bounds.size.height - 30, 572, 18) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12],
         NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.55], NSParagraphStyleAttributeName: mid}];
 }
 @end
 
 static NosPages *pages;
+static bool pages_step(void) { return panel.visible && panel.contentView == pages && [pages step]; }
 
 void nos_pages(const uint8_t *text, size_t n) {
     NSMutableArray *all = [NSMutableArray new];
@@ -618,7 +928,7 @@ void nos_pages(const uint8_t *text, size_t n) {
         if (part.count == 2) [all addObject:part];
     }
     if (!all.count) return;
-    if (!pages) pages = [[NosPages alloc] initWithFrame:NSMakeRect(0, 0, 620, 100)];
+    if (!pages) { pages = [[NosPages alloc] initWithFrame:NSMakeRect(0, 0, 620, 100)]; pages.wantsLayer = !test_board; }
     bool same = panel.contentView == pages && pages.all.count == all.count && [pages.all[0][0] isEqual:all[0][0]];
     if (!same) pages.at = 0; // fresh numbers must not turn the page back
     pages.all = all;
@@ -630,6 +940,7 @@ void nos_pages(const uint8_t *text, size_t n) {
     if (test_board || (same && panel.typing)) return;
     panel.ignoresMouseEvents = NO;
     panel.typing = YES;
+    bring();
     [panel makeKeyAndOrderFront:nil];
     [panel makeFirstResponder:pages];
 }
@@ -637,6 +948,7 @@ void nos_pages(const uint8_t *text, size_t n) {
 static uint64_t gave_back; // when the keyboard went back to the other app
 
 static void hint(NSString *t);
+static NSString *resting;
 static void menu_close(void) {
     if (!panel.typing) return;
     gave_back = nos_now_ms();
@@ -647,14 +959,19 @@ static void menu_close(void) {
     panel.ignoresMouseEvents = YES;
 }
 
+static bool filtering; // typing narrows the list: that is not a new list, so it does not come in again
 static void fill_menu(NSString *rows) {
     NSMutableArray *all = [NSMutableArray new];
     for (NSString *row in [rows componentsSeparatedByString:@"\x1e"]) {
         NSArray *part = [row componentsSeparatedByString:@"\x1f"];
         if (part.count == 3) [all addObject:part];
     }
+    bool other = menu.rows.count != all.count;
+    for (NSUInteger i = 0; !other && i < all.count; i++) other = ![menu.rows[i][0] isEqual:all[i][0]];
     menu.rows = all;
     menu.at = 0;
+    if (other && !no_motion() && !filtering) { menu.shown_at = now_s(); menu.glide = 0; menu.speed = 0; }
+    move_on();
     menu.frame = NSMakeRect(0, 0, BOX_W, MAX(LIST_H, menu.height));
     [menu scrollPoint:NSZeroPoint];
     NSMutableString *seen = [NSMutableString stringWithFormat:@"%@\n[%@]", menu.head, menu.field.stringValue];
@@ -664,7 +981,9 @@ static void fill_menu(NSString *rows) {
 
 void nos_rows(const uint8_t *rows, size_t n) {
     if (panel.contentView != view || !view.open) return;
+    filtering = true;
     fill_menu(str(rows, n));
+    filtering = false;
     [menu setNeedsDisplay:YES];
 }
 
@@ -680,6 +999,8 @@ static void bubble(NSString *text) {
     if (view.oops) pose = @"ask";
     view.said = text;
     view.offer = next_offer;
+    view.said_at = same || no_motion() || secret_view || text.length > 700 ? 0 : now_s();
+    if (view.said_at) move_on();
     if (!same || next_pose) [view.pet pose:pose comes:fresh];
     next_pose = nil;
     next_offer = false;
@@ -693,7 +1014,13 @@ static void hint(NSString *t) {
     menu.field.placeholderAttributedString = [[NSAttributedString alloc] initWithString:t attributes:@{NSFontAttributeName: menu.field.font,
         NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.5]}];
 }
-void nos_hint(const uint8_t *text, size_t n) { hint(str(text, n)); }
+static NSString *resting = @"What do you need?"; // what the typing line says when nobody is talking
+void nos_hint(const uint8_t *text, size_t n) {
+    NSString *t = str(text, n);
+    if (![t hasPrefix:@"Listening"]) resting = t;
+    hint(t);
+}
+void nos_can_back(uint64_t on) { back_step = on; }
 
 // New words from the pet over the same list.
 void nos_bubble(const uint8_t *text, size_t n) {
@@ -720,10 +1047,11 @@ void nos_menu(const uint8_t *head, size_t hn, const uint8_t *rows, size_t rn, co
     guard_field();
     place(view, view.arrange);
     [menu setNeedsDisplay:YES];
-    if (!take) { if (!test_board) { [panel orderFrontRegardless]; [CATransaction flush]; } return; }
+    if (!take) { if (!test_board) { bring(); [CATransaction flush]; } return; }
     panel.ignoresMouseEvents = NO;
     panel.typing = YES;
     if (test_board) return;
+    bring();
     [panel makeKeyAndOrderFront:nil];
     // Focused once and kept: macOS leaves an unseen window behind every time a typing line gets the focus anew.
     if (!menu.field.currentEditor) [panel makeFirstResponder:menu.field];
@@ -741,17 +1069,21 @@ void nos_show(const uint8_t *text, size_t n, uint64_t live) {
     view.text = t;
     nos_sign(0);
     if (!stay) { menu_close(); view.open = NO; }
+    else hint(resting); // the listening is over
     bubble(t);
     panel.sharingType = secret_view ? NSWindowSharingNone : NSWindowSharingReadOnly;
     place(view, view.arrange);
-    if (!test_board) [panel orderFrontRegardless];
+    if (!test_board) bring();
 }
 
+@class NosCard;
+static void card_watch(void);
 static void make_box(void) {
     view = [[NosBox alloc] initWithFrame:NSMakeRect(0, 0, BOX_W, 100)];
     view.text = view.said = @"";
+    view.wantsLayer = !test_board;
     view.top = 96;
-    view.pet = [[NosPet alloc] initWithFrame:NSMakeRect(4, 6, 104, 86)];
+    view.pet = [[NosPet alloc] initWithFrame:NSMakeRect(0, 2, 112, 92)];
     view.pet.click = EV_POKE;
     [view addSubview:view.pet];
     NSTextView *t = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 100, 20)];
@@ -806,6 +1138,9 @@ static void make_box(void) {
     view.mic = icon(@"mic", @"Talk. Click again when you are done.", @selector(talk:), menu);
     view.clip = icon(@"paperclip", @"Add a file, or drop one here", @selector(attach:), view);
     [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    view.halo = [[NosHalo alloc] initWithFrame:view.bounds];
+    [view addSubview:view.halo];
+    if (!test_board) [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(NSTimer *t) { (void)t; if (panel.visible && panel.contentView == view && !no_motion()) [view.pet watch]; card_watch(); }];
 }
 
 static void private_forget(void);
@@ -846,14 +1181,20 @@ void nos_hide(void) {
 static NSPanel *card_panel;
 static NosCard *card;
 static bool card_up;
+static void card_watch(void) { if (card_up && !no_motion()) [card.pet watch]; }
 
 // Empty text takes it away. Shown again for the reply, with the pet's next pose and the buttons only when asked for.
 void nos_card(const uint8_t *text, size_t n) {
     if (!n) {
         if (!card_up) return;
         card_up = false;
-        [card.pet leave];
-        [card_panel orderOut:nil];
+        if (no_motion()) { [card.pet leave]; [card_panel orderOut:nil]; return; }
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+            c.duration = 0.22;
+            c.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.5 :0 :0.9 :0.4];
+            [card_panel.animator setFrame:NSOffsetRect(card_panel.frame, 60, 0) display:YES];
+            card_panel.animator.alphaValue = 0;
+        } completionHandler:^{ if (!card_up) { [card.pet leave]; [card_panel orderOut:nil]; } }];
         return;
     }
     if (!card) {
@@ -888,7 +1229,17 @@ void nos_card(const uint8_t *text, size_t n) {
     next_pose = nil;
     next_offer = false;
     NSRect s = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
-    [card_panel setFrameOrigin:NSMakePoint(NSMaxX(s) - 372, NSMaxY(s) - 120)];
+    NSRect to = NSMakeRect(NSMaxX(s) - 372, NSMaxY(s) - 120, 356, 104);
+    if (fresh && !no_motion()) {
+        [card_panel setFrame:NSOffsetRect(to, 90, 0) display:NO];
+        card_panel.alphaValue = 0;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+            c.duration = 0.42;
+            c.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :1.35 :0.4 :1];
+            [card_panel.animator setFrame:to display:YES];
+            card_panel.animator.alphaValue = 1;
+        } completionHandler:nil];
+    } else if (!card_panel.visible || no_motion()) { card_panel.alphaValue = 1; [card_panel setFrame:to display:YES]; }
     [card setNeedsDisplay:YES];
     view.text = str(text, n);
     if (!test_board) [card_panel orderFrontRegardless];
@@ -926,7 +1277,7 @@ uint64_t nos_snapshot(const uint8_t *path, size_t n) {
         [[NSColor colorWithWhite:0.75 alpha:1] setFill];
         NSRectFill(NSMakeRect(0, 0, both.size.width, both.size.height));
         [rep drawInRect:v.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil];
-        [top drawInRect:NSMakeRect(both.size.width / 2 - 70, v.bounds.size.height - 8, 140, 60) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil];
+        [top drawInRect:NSMakeRect(both.size.width / 2 - SIGN_W / 2, v.bounds.size.height - 8 + 30 - MIDDLE, SIGN_W, SIGN_H) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil];
         [both unlockFocus];
         rep = [NSBitmapImageRep imageRepWithData:both.TIFFRepresentation];
     }
@@ -941,7 +1292,7 @@ static void left_box(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (panel.typing && !panel.isKeyWindow) left_box(); });
         return;
     }
-    if (!dropped) post(EV_ESC);
+    if (!dropped) post(EV_AWAY); // not Esc: that goes back a step and would take the keyboard again
 }
 
 static OSStatus on_key(EventHandlerCallRef next, EventRef e, void *ctx) {
@@ -975,13 +1326,13 @@ static void menu_bar(void) {
     bar = [NosBar new];
     NSApp.delegate = bar;
     menu_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    menu_item.button.image = [NSImage imageWithSystemSymbolName:@"capsule.fill" accessibilityDescription:@"NudgeOS"];
+    menu_item.button.image = [NSImage imageWithSystemSymbolName:@"capsule.fill" accessibilityDescription:@"Jarvis"];
     NSMenu *m = [NSMenu new];
     [m addItemWithTitle:@"Open the menu" action:@selector(open:) keyEquivalent:@""];
     [m addItemWithTitle:@"Settings…" action:@selector(settings:) keyEquivalent:@","];
     [m addItemWithTitle:@"Help" action:@selector(help:) keyEquivalent:@""];
     [m addItem:NSMenuItem.separatorItem];
-    [m addItemWithTitle:@"Quit NudgeOS" action:@selector(quit:) keyEquivalent:@""];
+    [m addItemWithTitle:@"Quit Jarvis" action:@selector(quit:) keyEquivalent:@""];
     for (NSMenuItem *i in m.itemArray) i.target = bar;
     menu_item.menu = m;
 }
@@ -1180,6 +1531,97 @@ static void settings_say(NSString *t) { settings_window.news.stringValue = [t st
 void nos_in_settings(uint64_t on) { in_settings = on != 0; if (on) settings_say(@""); }
 uint64_t nos_setting_did(uint8_t *out, size_t cap) { NSString *s = setting_run; setting_run = @""; return give(s, out, cap); }
 
+// ---- the tour
+
+// Its page is two files inside the app, with no way out to the internet. It says what was pressed; the rest is decided elsewhere.
+@interface NosTour : NSPanel <WKNavigationDelegate, WKScriptMessageHandler>
+@property WKWebView *web;
+@property NSMutableDictionary *page;
+@property BOOL ready;
+@property NSMutableArray<NSString *> *said;
+@end
+static NosTour *tour;
+@implementation NosTour
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
+    (void)c;
+    if (![m.body isKindOfClass:NSString.class] || self.said.count > 200) return;
+    [self.said addObject:m.body];
+    post(EV_TOUR);
+}
+- (void)run:(NSString *)js { if (self.ready) [self.web evaluateJavaScript:js completionHandler:nil]; }
+- (NSString *)json:(id)x { return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:x options:0 error:nil] encoding:NSUTF8StringEncoding]; }
+- (void)draw { [self run:[NSString stringWithFormat:@"tour.show(%@)", [self json:self.page]]]; }
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { (void)w; (void)n; self.ready = YES; [self draw]; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { (void)w; self.ready = NO; [self load]; }
+- (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))ok { (void)w; ok([a.request.URL.absoluteString isEqual:@"about:blank"] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel); }
+- (void)load {
+    NSString *(^file)(NSString *) = ^(NSString *n) { return [NSString stringWithContentsOfFile:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:n] encoding:NSUTF8StringEncoding error:nil] ?: @""; };
+    [self.web loadHTMLString:[NSString stringWithFormat:@"<!DOCTYPE html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'\">"
+        "<style>%@%@ html,body{margin:0;height:100%%;overflow:hidden;background:#222}</style><body><script>%@</script><script>%@</script>", file(@"pets.css"), file(@"tour.css"), file(@"pets.js"), file(@"tour.js")] baseURL:nil];
+}
+@end
+
+// Pairs of "name", "value". Only "field" changes the practice text of the page that is open; nothing closes the tour.
+void nos_tour(const uint8_t *text, size_t n) {
+    if (!n) { [tour.said removeAllObjects]; [tour orderOut:nil]; return; }
+    NSArray<NSString *> *p = [str(text, n) componentsSeparatedByString:@"\x1f"];
+    bool only_field = [p[0] isEqual:@"field"];
+    if (test_board) return;
+    if (!tour) {
+        tour = [[NosTour alloc] initWithContentRect:NSMakeRect(0, 0, 640, 460) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+        tour.level = NSFloatingWindowLevel;
+        tour.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        tour.opaque = NO;
+        tour.backgroundColor = NSColor.clearColor;
+        tour.hidesOnDeactivate = NO;
+        tour.movableByWindowBackground = YES;
+        tour.title = @"Jarvis tour";
+        tour.said = [NSMutableArray new];
+        WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+        c.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        [c.userContentController addScriptMessageHandler:tour name:@"tour"];
+        tour.web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 640, 460) configuration:c];
+        tour.web.navigationDelegate = tour;
+        NSView *v = [[NSView alloc] initWithFrame:tour.web.frame];
+        v.wantsLayer = YES;
+        v.layer.cornerRadius = 18;
+        v.layer.masksToBounds = YES;
+        [v addSubview:tour.web];
+        tour.contentView = v;
+    }
+    NSMutableDictionary *d = only_field ? [tour.page mutableCopy] : [NSMutableDictionary new];
+    NSMutableArray *keys = [NSMutableArray new], *cards = [NSMutableArray new];
+    for (NSUInteger i = 0; i + 1 < p.count; i += 2) {
+        NSString *k = p[i], *v = p[i + 1];
+        if ([k isEqual:@"key"]) [keys addObject:v];
+        else if ([k isEqual:@"card"]) [cards addObject:[@{@"title": v} mutableCopy]];
+        else if ([k isEqual:@"about"]) cards.lastObject[@"text"] = v;
+        else if ([k isEqual:@"step"] || [k isEqual:@"total"]) d[k] = @(v.integerValue);
+        else if ([k isEqual:@"hold"] || [k isEqual:@"last"] || [k isEqual:@"pick"]) d[k] = @(v.length > 0);
+        else d[k] = v;
+    }
+    if (keys.count) d[@"keys"] = keys;
+    if (cards.count) d[@"cards"] = cards;
+    tour.page = d;
+    if (!tour.web.URL && !tour.ready) [tour load]; else [tour draw];
+    if (!tour.visible) {
+        NSRect s = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
+        // Below the middle: the box opens above it.
+        [tour setFrameOrigin:NSMakePoint(NSMidX(s) - 320, NSMinY(s) + MAX(20, (s.size.height - 460) * 0.18))];
+    }
+    [tour makeKeyAndOrderFront:nil];
+    [tour makeFirstResponder:tour.web];
+}
+void nos_tour_done(const uint8_t *text, size_t n) { if (tour) [tour run:[NSString stringWithFormat:@"tour.done(%@[0])", [tour json:@[str(text, n)]]]]; }
+uint64_t nos_tour_did(uint8_t *out, size_t cap) {
+    if (!tour.said.count) return 0;
+    NSString *s = tour.said[0];
+    [tour.said removeObjectAtIndex:0];
+    return give(s, out, cap);
+}
+uint64_t nos_on_tour(void) { return test_board || tour.keyWindow ? 1 : 0; }
+
 uint64_t nos_login(uint64_t on) {
     SMAppService *me = SMAppService.mainAppService;
     if (test_board) return 0;
@@ -1240,12 +1682,25 @@ uint64_t nos_settings_picture(const uint8_t *path, size_t n, uint64_t page) {
     return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:str(path, n) atomically:YES] ? 0 : 1;
 }
 
+// Until 0.8 this app was called NudgeOS. What it kept moves along once, and a link stays for paths that name the old folder.
+// The bundle identifier and two names in the Keychain stay, because permissions and Private hang on them.
+static void move_in(void) {
+    NSString *in = [home() stringByAppendingString:@"/Library/Application Support/"];
+    const char *old = [in stringByAppendingString:@"NudgeOS"].fileSystemRepresentation, *new = [in stringByAppendingString:@"Jarvis"].fileSystemRepresentation;
+    struct stat a, b;
+    rmdir(new); // only goes when it is empty
+    if (lstat(new, &b) == 0 || lstat(old, &a) != 0 || !S_ISDIR(a.st_mode)) return;
+    if (rename(old, new) == 0) symlink("Jarvis", old);
+}
+
 uint64_t nos_start(void) {
+    move_in();
     queue = [NSMutableArray new];
     overheard = [NSMutableArray new];
-    speech = dispatch_queue_create("nudgeos.speech", DISPATCH_QUEUE_SERIAL);
+    speech = dispatch_queue_create("jarvis.speech", DISPATCH_QUEUE_SERIAL);
     [NSApplication sharedApplication];
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    // JARVIS_IN_DOCK=1 shows it in the Dock, so screen-testing tools can find it.
+    [NSApp setActivationPolicy:getenv("JARVIS_IN_DOCK") ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
     [NSApp finishLaunching];
     panel = [[NosPanel alloc] initWithContentRect:NSMakeRect(0, 0, 620, 64)
                                        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -1541,7 +1996,7 @@ uint64_t nos_ears(uint64_t on) {
     ears_on = on != 0;
     pthread_mutex_unlock(&lock);
     if (was != ears_on && menu_item)
-        menu_item.button.image = [NSImage imageWithSystemSymbolName:ears_on ? @"ear" : @"capsule.fill" accessibilityDescription:ears_on ? @"NudgeOS, always listening" : @"NudgeOS"];
+        menu_item.button.image = [NSImage imageWithSystemSymbolName:ears_on ? @"ear" : @"capsule.fill" accessibilityDescription:ears_on ? @"Jarvis, always listening" : @"Jarvis"];
     // A recording goes on without always listening, and its microphone is brought back as well.
     if (!on && !tape) { engine_rest(); return 0; }
     if (test_board || engine) return 0;
@@ -1787,7 +2242,7 @@ uint64_t nos_hour(void) {
 }
 
 uint64_t nos_locked(void) {
-    if (test_board) return NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_LOCKED"] ? 1 : 0;
+    if (test_board) return NSProcessInfo.processInfo.environment[@"JARVIS_TEST_LOCKED"] ? 1 : 0;
     NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     return !s || [s[@"CGSSessionScreenIsLocked"] boolValue] ? 1 : 0;
 }
@@ -1885,7 +2340,7 @@ uint64_t nos_tool(const uint8_t *name, size_t nn, const uint8_t *args, size_t an
     [queue removeObject:@(EV_NO_ANSWER)];
     pthread_mutex_unlock(&lock);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        char dir[] = "/private/tmp/nudgeos-tool.XXXXXX";
+        char dir[] = "/private/tmp/jarvis-tool.XXXXXX";
         NSString *got = nil;
         if (mkdtemp(dir)) {
             NSTask *t = [NSTask new];
@@ -2149,7 +2604,7 @@ static uint64_t may_touch(void) {
 
 uint64_t nos_selection(uint8_t *out, size_t cap, uint64_t *size) {
     *size = 0;
-    if (test_board) { grabbed = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_SELECTED"]; if (!grabbed.length) return 3; *size = give(grabbed, out, cap); return 0; }
+    if (test_board) { grabbed = NSProcessInfo.processInfo.environment[@"JARVIS_TEST_SELECTED"]; if (!grabbed.length) return 3; *size = give(grabbed, out, cap); return 0; }
     while (gave_back && nos_now_ms() < gave_back + 200) usleep(10000); // the app needs a moment to get the keyboard back
     uint64_t no = may_touch();
     if (no) return no;
@@ -2322,7 +2777,7 @@ uint64_t nos_attached(uint8_t *out, size_t cap, uint64_t *size) {
     *size = 0;
     NSString *path = dropped;
     dropped = nil;
-    if (!path && test_board) path = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_FILE"];
+    if (!path && test_board) path = NSProcessInfo.processInfo.environment[@"JARVIS_TEST_FILE"];
     if (!path && !test_board) {
         NSOpenPanel *p = [NSOpenPanel openPanel];
         p.message = @"Pick a text file, a PDF or a picture. It is read on this Mac.";
@@ -2457,7 +2912,7 @@ static NSString *den;
 
 static dispatch_queue_t writing_queue(void) {
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ writing = dispatch_queue_create("nudgeos.writing", DISPATCH_QUEUE_SERIAL); });
+    dispatch_once(&once, ^{ writing = dispatch_queue_create("jarvis.writing", DISPATCH_QUEUE_SERIAL); });
     return writing;
 }
 
@@ -2475,7 +2930,7 @@ static bool helper_start(NSString *model) {
     helper_stop();
     NSString *server = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/llama/llama-server"];
     if (![NSFileManager.defaultManager isReadableFileAtPath:model] || ![NSFileManager.defaultManager isExecutableFileAtPath:server]) return false;
-    char dir[] = "/private/tmp/nudgeos.XXXXXX"; // short on purpose: socket paths stop at 103 letters
+    char dir[] = "/private/tmp/jarvis.XXXXXX"; // short on purpose: socket paths stop at 103 letters
     if (!mkdtemp(dir)) return false;            // made readable by this user only
     den = @(dir);
     NSString *rules = [NSString stringWithFormat:
@@ -2484,7 +2939,7 @@ static bool helper_start(NSString *model) {
     helper = [NSTask new];
     helper.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
     helper.arguments = @[@"-c", @"/usr/bin/sandbox-exec -p \"$1\" \"$2\" -m \"$3\" --host \"$4\" --offline --no-ui --reasoning off -c 8192 -np 1 -ngl 99 </dev/null >/dev/null 2>&1 & p=$!; read _; kill $p; wait $p",
-                         @"nudgeos-writer", rules, server, model, [den stringByAppendingString:@"/s.sock"]];
+                         @"jarvis-writer", rules, server, model, [den stringByAppendingString:@"/s.sock"]];
     helper.environment = @{@"HOME": den, @"TMPDIR": NSTemporaryDirectory(), @"PATH": @"/usr/bin:/bin"};
     leash = [NSPipe pipe];
     helper.standardInput = leash;
@@ -2588,7 +3043,7 @@ static LAContext *finger;
 static uint8_t keys[64];
 
 static NSString *private_path(void) {
-    return [home() stringByAppendingString:test_board ? @"/Library/Application Support/NudgeOS/private-sample.bin" : @"/Library/Application Support/NudgeOS/private.bin"];
+    return [home() stringByAppendingString:test_board ? @"/Library/Application Support/Jarvis/private-sample.bin" : @"/Library/Application Support/Jarvis/private.bin"];
 }
 
 void nos_show_private(const uint8_t *text, size_t n) {
@@ -2795,7 +3250,7 @@ uint64_t nos_clouds(uint8_t *out, size_t cap) {
     NSMutableArray *rows = [NSMutableArray new];
     void (^add)(NSString *, NSString *, NSString *) = ^(NSString *name, NSString *who, NSString *in) {
         BOOL dir = NO;
-        NSString *row = [NSString stringWithFormat:@"%@\t%@\t%@/NudgeOS", name, who, in];
+        NSString *row = [NSString stringWithFormat:@"%@\t%@\t%@/Jarvis", name, who, in];
         if ([fm fileExistsAtPath:in isDirectory:&dir] && dir && [row componentsSeparatedByString:@"\t"].count == 3 && ![row containsString:@"\n"]) [rows addObject:row];
     };
     NSString *cloud = [home() stringByAppendingString:@"/Library/CloudStorage"];
@@ -2815,18 +3270,18 @@ uint64_t nos_make_folder(const uint8_t *path, size_t n) {
 
 uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap) {
     if (test_board) {
-        NSString *dir = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_BACKUP"];
-        if (file == 3) return give(NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_PICK"] ?: @"", out, cap);
+        NSString *dir = NSProcessInfo.processInfo.environment[@"JARVIS_TEST_BACKUP"];
+        if (file == 3) return give(NSProcessInfo.processInfo.environment[@"JARVIS_TEST_PICK"] ?: @"", out, cap);
         if (!file || !dir) return give(dir ?: @"", out, cap);
         for (NSString *n in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
-            if ([n hasPrefix:file == 2 ? @"NudgeOS private " : @"NudgeOS 2"]) return give([dir stringByAppendingPathComponent:n], out, cap);
+            if ([n hasPrefix:file == 2 ? @"Jarvis private " : @"Jarvis 2"]) return give([dir stringByAppendingPathComponent:n], out, cap);
         return 0;
     }
     NSOpenPanel *p = [NSOpenPanel openPanel];
     p.canChooseFiles = file != 0;
     p.canChooseDirectories = file == 0;
     p.canCreateDirectories = file == 0;
-    p.message = file == 3 ? @"Pick a model file ending in .gguf. Use only files from people you trust." : file ? @"Pick the NudgeOS backup file." : @"Where should the locked backup go? A Google Drive or iCloud Drive folder keeps it safe if this Mac is lost.";
+    p.message = file == 3 ? @"Pick a model file ending in .gguf. Use only files from people you trust." : file ? @"Pick the Jarvis backup file." : @"Where should the locked backup go? A Google Drive or iCloud Drive folder keeps it safe if this Mac is lost.";
     p.prompt = file == 3 ? @"Use this model" : file ? @"Restore" : @"Back up here";
     [NSApp activateIgnoringOtherApps:YES];
     if ([p runModal] != NSModalResponseOK || !p.URL.path) return 0;
@@ -2849,7 +3304,7 @@ uint64_t nos_backup_password(uint64_t kind) {
         bar.itemArray[0].submenu = edit;
         NSApp.mainMenu = bar;
     }
-    if (test_board) word = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_PASSWORD"] ?: @"";
+    if (test_board) word = NSProcessInfo.processInfo.environment[@"JARVIS_TEST_PASSWORD"] ?: @"";
     NSString *more = kind == 4 ? @"At least 12 characters. You type the same one on each of your Macs. If another Mac already syncs here, press Cancel and wait until the drive has loaded its file." : kind == 3 ? @"The one you chose on your other Mac. If you used its backup password, type that." : makes ? @"At least 12 characters. Write it down somewhere safe: without it nobody can open the backup, not even you." : @"The recovery password you chose for this backup.";
     while (!word) {
         NSAlert *a = [NSAlert new];
@@ -2920,15 +3375,15 @@ uint64_t nos_backup_write(const uint8_t *folder, size_t fn, const uint8_t *day, 
     NSData *d = locked_text(bsalt, bkeys, text, n);
     if (!d) return 3;
     // The salt names this Mac's own backups, so two Macs can share a folder.
-    NSString *mine = [NSString stringWithFormat:@" %02x%02x%02x%02x.nudgeosbackup", bsalt[0], bsalt[1], bsalt[2], bsalt[3]];
-    NSString *lead = private_one ? @"NudgeOS private " : @"NudgeOS ";
+    NSString *mine = [NSString stringWithFormat:@" %02x%02x%02x%02x.jarvisbackup", bsalt[0], bsalt[1], bsalt[2], bsalt[3]];
+    NSString *lead = private_one ? @"Jarvis private " : @"Jarvis ";
     NSData *p = [[dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@%@%@", lead, str(day, dn), mine]] dataUsingEncoding:NSUTF8StringEncoding];
     nos_backup_close();
     if (nos_write_file(p.bytes, p.length, d.bytes, d.length)) return 3;
     if (private_one) return 0;
     // Keeps this Mac's newest 14 and touches nothing else.
     NSMutableArray<NSString *> *old = [NSMutableArray array];
-    for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) if ([f hasPrefix:@"NudgeOS 2"] && [f hasSuffix:mine] && f.length == 8 + 10 + mine.length) [old addObject:f];
+    for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) if ([f hasPrefix:@"Jarvis 2"] && [f hasSuffix:mine] && f.length == lead.length + 10 + mine.length) [old addObject:f];
     [old sortUsingSelector:@selector(compare:)];
     for (NSUInteger i = 0; i + 14 < old.count; i++) [fm removeItemAtPath:[dir stringByAppendingPathComponent:old[i]] error:nil];
     return 0;
@@ -2965,7 +3420,7 @@ static NSData *swrote;                                     // the ledger that is
 static uint64_t sstate, smacs, sshut_n;
 static NSDate *slast; // when another Mac last wrote
 static bool sbusy;
-#define SYNC_END @".nudgeossync"
+#define SYNC_END @".jarvissync"
 
 int64_t nos_clock_ms(void) { return (int64_t)(NSDate.date.timeIntervalSince1970 * 1000); }
 
@@ -3011,19 +3466,19 @@ static NSString *own_sync_file(void) {
     gethostuuid(id, &wait);
     NSString *who = test_board ? home() : NSUserName();
     NSMutableData *d = [NSMutableData dataWithBytes:id length:sizeof(uuid_t)];
-    [d appendData:[[@"NudgeOS sync " stringByAppendingString:who] dataUsingEncoding:NSUTF8StringEncoding]];
+    [d appendData:[[@"Jarvis sync " stringByAppendingString:who] dataUsingEncoding:NSUTF8StringEncoding]];
     uint8_t h[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(d.bytes, (CC_LONG)d.length, h);
-    return [NSString stringWithFormat:@"NudgeOS sync %02x%02x%02x%02x%02x%02x" SYNC_END, h[0], h[1], h[2], h[3], h[4], h[5]];
+    return [NSString stringWithFormat:@"Jarvis sync %02x%02x%02x%02x%02x%02x" SYNC_END, h[0], h[1], h[2], h[3], h[4], h[5]];
 }
 
-static NSString *left_file(NSString *own) { return [own stringByReplacingOccurrencesOfString:@"NudgeOS sync " withString:@"NudgeOS sync left "]; }
+static NSString *left_file(NSString *own) { return [own stringByReplacingOccurrencesOfString:@"Jarvis sync " withString:@"Jarvis sync left "]; }
 
 static NSArray<NSString *> *other_sync_files(NSString *dir) {
     NSMutableArray *out = [NSMutableArray array];
     NSString *mine = own_sync_file();
     for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil])
-        if ([f hasPrefix:@"NudgeOS sync "] && [f hasSuffix:SYNC_END] && ![f isEqual:mine] && ![f isEqual:left_file(mine)]) [out addObject:[dir stringByAppendingPathComponent:f]];
+        if ([f hasPrefix:@"Jarvis sync "] && [f hasSuffix:SYNC_END] && ![f isEqual:mine] && ![f isEqual:left_file(mine)]) [out addObject:[dir stringByAppendingPathComponent:f]];
     return out;
 }
 
@@ -3136,7 +3591,7 @@ static uint64_t sync_work(NSString *dir, NSData *text, bool same, const uint8_t 
     pthread_mutex_unlock(&lock);
     for (NSString *f in files) {
         // What was removed is forgotten after 90 days, so what a Mac left behind before that would bring it back.
-        if ([f containsString:@"NudgeOS sync left "]) {
+        if ([f containsString:@"Jarvis sync left "]) {
             NSDate *d = [NSFileManager.defaultManager attributesOfItemAtPath:f error:nil].fileModificationDate;
             if (d && d.timeIntervalSinceNow < -89 * 86400.0) { [NSFileManager.defaultManager removeItemAtPath:f error:nil]; continue; }
         }
@@ -3144,7 +3599,7 @@ static uint64_t sync_work(NSString *dir, NSData *text, bool same, const uint8_t 
         if (!stamp || [seen[f] isEqual:stamp]) continue;
         // The drive may have to fetch it first. That is why this is not on the main thread.
         NSData *d = [NSData dataWithContentsOfFile:f], *open = d.length < 8000000 ? opened_text(d, key + sizeof bsalt) : nil;
-        if (open) { [came addObject:open]; [shut removeObject:f]; } else if (![f containsString:@"NudgeOS sync left "]) [shut addObject:f];
+        if (open) { [came addObject:open]; [shut removeObject:f]; } else if (![f containsString:@"Jarvis sync left "]) [shut addObject:f];
         // One that is still arriving changes again.
         if (d) seen[f] = stamp;
     }
@@ -3234,7 +3689,7 @@ static void live_count(void) {
 
 static NSString *live_name(NSString *random) {
     uint8_t h[CC_SHA256_DIGEST_LENGTH];
-    NSData *d = [[@"nudgeos live name " stringByAppendingString:random] dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *d = [[@"jarvis live name " stringByAppendingString:random] dataUsingEncoding:NSUTF8StringEncoding];
     CCHmac(kCCHmacAlgSHA256, (const uint8_t *)livekey.bytes + sizeof bsalt + 32, 32, d.bytes, d.length, h);
     return [NSString stringWithFormat:@"%@-%02x%02x%02x%02x%02x%02x", random, h[0], h[1], h[2], h[3], h[4], h[5]];
 }
@@ -3243,8 +3698,8 @@ static bool live_ours(NSString *name) { return name.length == 21 && livekey && [
 
 static nw_parameters_t live_how(void) {
     uint8_t h[CC_SHA256_DIGEST_LENGTH];
-    CCHmac(kCCHmacAlgSHA256, (const uint8_t *)livekey.bytes + sizeof bsalt + 32, 32, "nudgeos live tls", 16, h);
-    dispatch_data_t psk = dispatch_data_create(h, sizeof h, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT), who = dispatch_data_create("nudgeos", 7, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    CCHmac(kCCHmacAlgSHA256, (const uint8_t *)livekey.bytes + sizeof bsalt + 32, 32, "jarvis live tls", 15, h);
+    dispatch_data_t psk = dispatch_data_create(h, sizeof h, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT), who = dispatch_data_create("jarvis", 6, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     return nw_parameters_create_secure_tcp(^(nw_protocol_options_t o) {
         sec_protocol_options_t s = nw_tls_copy_sec_protocol_options(o);
         sec_protocol_options_add_pre_shared_key(s, psk, who);
@@ -3371,7 +3826,7 @@ static void live_left(NSString *name) {
 // Test runs stay inside this computer: instead of Bonjour, a folder where each made-up Mac writes its port.
 // "network" uses the real one, to try it between two real computers.
 static NSString *live_test(void) {
-    NSString *dir = test_board ? NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_LIVE"] : nil;
+    NSString *dir = test_board ? NSProcessInfo.processInfo.environment[@"JARVIS_TEST_LIVE"] : nil;
     return [dir isEqual:@"network"] ? nil : dir;
 }
 
@@ -3402,7 +3857,7 @@ static void live_start(void) {
     listener = nw_listener_create(how);
     if (!listener) { again(); return; }
     nw_listener_set_queue(listener, liveq);
-    if (!live_test()) nw_listener_set_advertise_descriptor(listener, nw_advertise_descriptor_create_bonjour_service(mine.UTF8String, "_nudgeos._tcp", NULL));
+    if (!live_test()) nw_listener_set_advertise_descriptor(listener, nw_advertise_descriptor_create_bonjour_service(mine.UTF8String, "_jarvis-app._tcp", NULL));
     nw_listener_set_new_connection_handler(listener, ^(nw_connection_t c) { live_take(c); });
     nw_listener_set_state_changed_handler(listener, ^(nw_listener_state_t s, nw_error_t e) { 
         (void)e;
@@ -3412,7 +3867,7 @@ static void live_start(void) {
     });
     nw_listener_start(listener);
     if (live_test()) { live_look(run); return; }
-    browser = nw_browser_create(nw_browse_descriptor_create_bonjour_service("_nudgeos._tcp", NULL), nw_parameters_create());
+    browser = nw_browser_create(nw_browse_descriptor_create_bonjour_service("_jarvis-app._tcp", NULL), nw_parameters_create());
     nw_browser_set_queue(browser, liveq);
     nw_browser_set_state_changed_handler(browser, ^(nw_browser_state_t s, nw_error_t e) { (void)e; if (s == nw_browser_state_failed) again(); });
     nw_browser_set_browse_results_changed_handler(browser, ^(nw_browse_result_t old, nw_browse_result_t new, bool all) {
@@ -3431,16 +3886,16 @@ static void live_start(void) {
 }
 
 void nos_live(uint64_t on) {
-    if (test_board && !NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_LIVE"]) return;
+    if (test_board && !NSProcessInfo.processInfo.environment[@"JARVIS_TEST_LIVE"]) return;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ liveq = dispatch_queue_create("nudgeos.live", DISPATCH_QUEUE_SERIAL); });
+    dispatch_once(&once, ^{ liveq = dispatch_queue_create("jarvis.live", DISPATCH_QUEUE_SERIAL); });
     NSData *key = on && sload() ? [NSData dataWithBytes:skeys length:sizeof skeys] : nil;
     NSString *file = own_sync_file();
     dispatch_async(liveq, ^{
         if (key == livekey || [key isEqual:livekey]) return;
         livekey = key;
         if (!key) { livetext = nil; live_stop(); return; }
-        liveid = [file substringWithRange:NSMakeRange(13, 12)];
+        liveid = [file substringWithRange:NSMakeRange(@"Jarvis sync ".length, 12)];
         live_start();
     });
 }
@@ -3523,7 +3978,7 @@ static const unsigned long long FETCH_BYTES[2] = {2740000000ull, 731357568ull};
 uint64_t nos_has_file(const uint8_t *path, size_t n) { return [NSFileManager.defaultManager fileExistsAtPath:str(path, n)]; }
 uint64_t nos_has_tool(const uint8_t *name, size_t n) { return find_program(str(name, n)) != nil; }
 
-// A model another app already put on this Mac: kind 0 the exact writing model NudgeOS would download, 1 one that
+// A model another app already put on this Mac: kind 0 the exact writing model Jarvis would download, 1 one that
 // hears, 2 any other that can write. Only the usual model folders are looked at, never Documents or Downloads.
 uint64_t nos_find_model(uint64_t kind, const uint8_t *home, size_t hn, uint8_t *out, size_t cap) {
     NSArray *in = kind == 1 ? @[@"Library/Application Support/hex/models"]
@@ -3603,7 +4058,7 @@ uint64_t nos_fetch(uint64_t kind, const uint8_t *path, size_t n) {
     NSString *to = str(path, n), *part = [to stringByAppendingString:@".part"], *url = FETCH_URL[kind], *sha = FETCH_SHA[kind];
     if (test_board) {
         NSDictionary *e = NSProcessInfo.processInfo.environment;
-        if (!e[@"NUDGEOS_TEST_REAL"]) { url = e[@"NUDGEOS_TEST_MODEL"] ?: @"file:///none"; sha = e[@"NUDGEOS_TEST_SHA"] ?: @""; }
+        if (!e[@"JARVIS_TEST_REAL"]) { url = e[@"JARVIS_TEST_MODEL"] ?: @"file:///none"; sha = e[@"JARVIS_TEST_SHA"] ?: @""; }
     }
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = to.stringByDeletingLastPathComponent;
@@ -3655,7 +4110,7 @@ uint64_t nos_fetch_state(uint64_t k) {
 // the zip and what is new. The app installs nothing that this public key does not vouch for, and never an older version.
 
 #define UPDATE_KEY @"BOUP0mzk1LBqRZWaCX5DpAvv+ekoSieG0FoxZMKLs0LrBeBUSrOBB7T5BS6PF9zvIVOaIC9bKTIdTdOugm3h0AQ="
-#define RELEASES @"https://github.com/ayushlodhi11/nudgeos/releases"
+#define RELEASES @"https://github.com/ayushlodhi11/jarvis/releases"
 static uint64_t update_now;
 static NSString *update_news = @"";
 static bool update_busy, update_off;
@@ -3732,9 +4187,9 @@ static NSString *beside(NSString *name) { return [NSBundle.mainBundle.bundlePath
 
 static uint64_t update_work(NSString *dir, NSString *skip) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *app = NSBundle.mainBundle.bundlePath, *test = test_board ? NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_UPDATE"] : nil;
+    NSString *app = NSBundle.mainBundle.bundlePath, *test = test_board ? NSProcessInfo.processInfo.environment[@"JARVIS_TEST_UPDATE"] : nil;
     NSString *(^in)(NSString *) = ^(NSString *n) { return [dir stringByAppendingPathComponent:n]; };
-    if (![app.lastPathComponent isEqual:@"NudgeOS.app"] || ![fm isWritableFileAtPath:app.stringByDeletingLastPathComponent] || ![fm isWritableFileAtPath:app] || !can_be_replaced()) return 6;
+    if (![app.lastPathComponent isEqual:@"Jarvis.app"] || ![fm isWritableFileAtPath:app.stringByDeletingLastPathComponent] || ![fm isWritableFileAtPath:app] || !can_be_replaced()) return 6;
     if (!get([(test ?: RELEASES @"/latest/download") stringByAppendingString:@"/update.txt"], in(@"update.txt"), @"4000")) return 4;
     NSData *all = [NSData dataWithContentsOfFile:in(@"update.txt")];
     NSRange first = [all rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, all.length)];
@@ -3743,20 +4198,20 @@ static uint64_t update_work(NSString *dir, NSString *skip) {
     NSData *text = [all subdataWithRange:NSMakeRange(first.location + 1, all.length - first.location - 1)];
     if (!sig || !vouched(text, sig)) return 5;
     NSArray<NSString *> *line = [[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"];
-    if (line.count < 4 || ![line[0] isEqual:@"NudgeOS update 1"]) return 4;
+    if (line.count < 4 || ![line[0] isEqual:@"Jarvis update 1"]) return 4;
     NSString *v = line[1];
     if ([v rangeOfString:@"^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$" options:NSRegularExpressionSearch].location == NSNotFound) return 4;
     if ([v compare:own_version() options:NSNumericSearch] != NSOrderedDescending) return 2;
     if ([v isEqual:skip]) return 2;
-    if (!get(test ? [test stringByAppendingString:@"/NudgeOS.zip"] : [NSString stringWithFormat:RELEASES @"/download/v%@/NudgeOS.zip", v], in(@"n.zip"), @"200000000")) return 4;
+    if (!get(test ? [test stringByAppendingString:@"/Jarvis.zip"] : [NSString stringWithFormat:RELEASES @"/download/v%@/Jarvis.zip", v], in(@"n.zip"), @"200000000")) return 4;
     if (![file_sha(in(@"n.zip")) isEqual:line[2]]) return 5;
     if (run(@"/usr/bin/ditto", @[@"-xk", in(@"n.zip"), in(@"new")]) != 0) return 4;
-    NSString *new = in(@"new/NudgeOS.app");
+    NSString *new = in(@"new/Jarvis.app");
     NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:[new stringByAppendingPathComponent:@"Contents/Info.plist"]];
     if (![plist[@"CFBundleShortVersionString"] isEqual:v]) return 4;
     if ([plist[@"LSMinimumSystemVersion"] ?: @"0" compare:os_version() options:NSNumericSearch] == NSOrderedDescending) return 2;
     if (run(@"/bin/zsh", @[@"-f", in(@"new/sign-local.sh"), new]) != 0 || !same_app(new)) return 4;
-    NSString *next = beside(@".NudgeOS.new.app"), *old = beside(@".NudgeOS.old.app");
+    NSString *next = beside(@".Jarvis.new.app"), *old = beside(@".Jarvis.old.app");
     [fm removeItemAtPath:next error:nil];
     [fm removeItemAtPath:old error:nil];
     // Copied beside the app first, so the change itself is two renames.
@@ -3795,7 +4250,7 @@ void nos_update(const uint8_t *skip, size_t n) {
     pthread_mutex_unlock(&lock);
     if (busy) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"nudgeos-update-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+        NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"jarvis-update-" stringByAppendingString:NSUUID.UUID.UUIDString]];
         uint64_t got = 4;
         if ([NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions: @0700} error:nil]) got = update_work(dir, bad);
         [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
@@ -3823,15 +4278,15 @@ void nos_restart(void) {
     if (test_board) return;
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
-    NSString *mark = [home() stringByAppendingString:@"/Library/Application Support/NudgeOS/started"];
+    NSString *mark = [home() stringByAppendingString:@"/Library/Application Support/Jarvis/started"];
     unlink(mark.fileSystemRepresentation);
     // The new app writes that file once it has run for a while. Until then the old one stays beside it.
     NSString *script = @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open -g \"$2\"; "
                        @"i=0; while [ $i -lt 45 ]; do sleep 1; i=$((i+1)); [ -e \"$4\" ] && { rm -rf \"$3\"; exit; }; done; "
-                       @"/bin/ps -Axo comm= | /usr/bin/grep -qxF \"$2/Contents/MacOS/NudgeOS\" && exit; "
+                       @"/bin/ps -Axo comm= | /usr/bin/grep -qxF \"$2/Contents/MacOS/Jarvis\" && exit; "
                        @"[ -d \"$3\" ] && { rm -rf \"$2\"; mv \"$3\" \"$2\"; /usr/bin/open -g \"$2\"; }";
     t.arguments = @[@"-c", script,
-                    @"nudgeos-restart", [NSString stringWithFormat:@"%d", getpid()], NSBundle.mainBundle.bundlePath, beside(@".NudgeOS.old.app"), mark];
+                    @"jarvis-restart", [NSString stringWithFormat:@"%d", getpid()], NSBundle.mainBundle.bundlePath, beside(@".Jarvis.old.app"), mark];
     t.standardInput = NSFileHandle.fileHandleWithNullDevice;
     t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
     t.standardError = NSFileHandle.fileHandleWithNullDevice;

@@ -1,5 +1,5 @@
 /// What goes into a backup, as one text. The Mac layer locks it before it leaves; this file never sees a password.
-namespace nudgeos
+namespace jarvis
 
 priv const PART: str = "\u{1e}"
 

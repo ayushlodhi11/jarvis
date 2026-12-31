@@ -12,7 +12,7 @@ case("tasks: two times as a voice writes them", "remind me to call mum tomorrow 
 case("tasks: nonsense time is no time", "remind me to go at 25:99", never=["I'll remind you at"])
 
 # ---- the menu
-case("menu: opens and closes", "@tap", "@esc", see=["Fix my text", "Health nudges", "Jarvis (beta)", "Settings"])
+case("menu: opens and closes", "@tap", "@esc", see=["Fix my text", "Health nudges", "Talk without keys", "Settings"])
 case("menu: a search finds the feature", "@type backup", see=["Backup"])
 case("menu: nonsense offers the three ways", "@type zxqv blorp", see=["Ask your Mac", "Fix my text", "Add a task"])
 case("menu: typed text stays when nothing was heard", "@type buy milk for the party", "@deaf", see=["[buy milk for the party]"])
@@ -59,7 +59,7 @@ case("shortcuts: broken lines are skipped", "my shortcuts", files={"shortcuts.tx
 case("recent: again with Enter", "add a task, buy milk", "@esc", "recent", see=["add a task, buy milk"])
 case("recent: nothing private in it", "private, passport number", "@esc", "note, she is ill", "@esc", "code for github", "@esc", "fix my text: i hate it", "@esc", "my pin is 4321", "@esc", "recent", lacks={"recent.txt": ["passport", "ill", "github", "hate", "4321"]})
 
-# ---- Jarvis (beta)
+# ---- talk without keys
 case("jarvis: off means deaf", "@heard Jarvis, add a task, buy milk", "add a task, by hand", has={"tasks.txt": "y hand"}, lacks={"tasks.txt": "milk"})
 case("jarvis: does what is said", "always on", "@esc", "@heard Jarvis, add a task, buy milk", see=["Added: Buy milk"], has={"tasks.txt": "Buy milk"})
 case("jarvis: talk without the name leaves nothing", "always on", "@esc", "@heard my password is tiger lily", "@heard add a task, buy milk", "@heard Travis, add a task, buy milk", files=ON_CLAUDE, unsent=True, never=["Added"], lacks={"tasks.txt": "milk", "recent.txt": ["tiger", "milk"], "days.txt": "tiger"})
@@ -85,13 +85,13 @@ case("jarvis: another change in between ends it", "always on", "@esc", "@heard J
 case("jarvis: a voice does not change who answers", "always on", "@esc", "@heard Jarvis, connect Claude", files=ON, see=["needs your hand", "1 Don't"], lacks={"settings.txt": "claude"})
 case("jarvis: then a click does", "always on", "@esc", "@heard Jarvis, connect Claude", "@2", files=ON, has={"settings.txt": "writer\tclaude"})
 case("jarvis: a voice does not stop updates or the backup", "always on", "@esc", "@heard Jarvis, turn off updates", "@heard Jarvis, turn off backup", files={"settings.txt": "always\ton\nbackup\t/tmp\n"}, lacks={"settings.txt": "updates\toff"}, has={"settings.txt": "backup\t/tmp"}, see=["needs your hand"])
-case("jarvis: a voice does not send the selected text online", "always on", "@esc", "@heard Jarvis, fix my text", files=ON_CLAUDE, env={"NUDGEOS_TEST_SELECTED": "We will fire Sunil"}, unsent=True, see=["needs your hand"])
+case("jarvis: a voice does not send the selected text online", "always on", "@esc", "@heard Jarvis, fix my text", files=ON_CLAUDE, env={"JARVIS_TEST_SELECTED": "We will fire Sunil"}, unsent=True, see=["needs your hand"])
 case("jarvis: a voice does not get a login code", "always on", "@esc", "@heard Jarvis, code for GitHub", files=ON, check=lambda h, d, s: "asked 1Password" if (h / "op.log").exists() else None, see=["needs your hand"])
 case("jarvis: a voice does not run a program", "always on", "@esc", "@heard Jarvis, deploy", files={**ON, "shortcuts.txt": "deploy\trun touch ran-it\n"}, see=["a voice alone is not enough", "1 Don't"], check=lambda h, d, s: "ran" if list(h.rglob("ran-it")) or pathlib.Path("ran-it").exists() else None)
 case("jarvis: a voice does not open a program file", "always on", "@esc", "@heard Jarvis, rocket", files={**ON, "shortcuts.txt": "rocket\topen ~/x.command\n", "~/x.command": "echo hi"}, see=["opens only pages, folders and apps"], never=["Opened"])
 case("jarvis: a voice opens a page", "always on", "@esc", "@heard Jarvis, standup", files={**ON, "shortcuts.txt": "standup\topen https://example.com\n"}, see=["Opened https://example.com"])
 case("jarvis: a voice never opens Private", "always on", "@esc", "@heard Jarvis, my pin is 4321", files=ON, lacks={"recent.txt": "4321"}, never=["Added"])
-case("jarvis: a locked Mac does not listen", "always on", "@esc", "@heard Jarvis, add a task, buy milk", env={"NUDGEOS_TEST_LOCKED": "1"}, lacks={"tasks.txt": "milk"}, see=["Say \"Jarvis"])
+case("jarvis: a locked Mac does not listen", "always on", "@esc", "@heard Jarvis, add a task, buy milk", env={"JARVIS_TEST_LOCKED": "1"}, lacks={"tasks.txt": "milk"}, see=["Say \"Jarvis"])
 case("jarvis: stop in the room does not close what I type", "always on", "@esc", "@type a long text I am writing", "@heard Stop", see=["[a long text I am writing]"])
 case("jarvis: types only between start and stop", "always on", "@esc", "@heard hello one", "@heard Jarvis, start typing", "@heard hello two", "@heard stop typing", "@heard hello three", see=["typed: hello two"], never=["hello one", "hello three"])
 case("jarvis: names that would wake it all day", "your name is Friday", "@esc", "your name is what", "@esc", "your name is Al", lacks={"settings.txt": "wake word"}, see=["I need one word"])
@@ -121,18 +121,18 @@ case("codes: needs 1Password", "code for github", tools=(), never=["123456"])
 case("codes: strange site names do no harm", "code for ; touch ~HOME/bad", check=lambda h, d, s: "ran" if (h / "bad").exists() else None)
 
 # ---- backup
-B = {"NUDGEOS_TEST_BACKUP": "~", "NUDGEOS_TEST_PASSWORD": "made-up-word-1"}
+B = {"JARVIS_TEST_BACKUP": "~", "JARVIS_TEST_PASSWORD": "made-up-word-1"}
 def locked(h, d, s):
-    kept = [p for p in h.rglob("*") if p.is_file() and "nudgeos" in p.name.lower() and DATA not in str(p)]
+    kept = [p for p in h.rglob("*") if p.is_file() and "jarvis" in p.name.lower() and DATA not in str(p)]
     if not kept: return "no backup file"
     if any(b"Buy milk" in p.read_bytes() for p in kept): return "the backup can be read without the password"
 case("backup: written and locked", "add a task, buy milk", "@esc", "set up backup", env=B, see=["Back"], check=locked)
 G = "~/Library/CloudStorage/GoogleDrive-sam@example.com/My Drive/x"
-case("backup: the drive comes first", "add a task, buy milk", "@esc", "set up backup", "@1", files={G: "", "~/Library/Mobile Documents/com~apple~CloudDocs/x": ""}, env=B, see=["1 Google Drive", "2 iCloud Drive", "3 Another folder", "My Drive/NudgeOS"], has={"settings.txt": "My Drive/NudgeOS"}, check=locked)
+case("backup: the drive comes first", "add a task, buy milk", "@esc", "set up backup", "@1", files={G: "", "~/Library/Mobile Documents/com~apple~CloudDocs/x": ""}, env=B, see=["1 Google Drive", "2 iCloud Drive", "3 Another folder", "My Drive/Jarvis"], has={"settings.txt": "My Drive/Jarvis"}, check=locked)
 case("backup: Don't changes nothing", "set up backup", "@3", files={G: ""}, env=B, see=["1 Google Drive"], lacks={"settings.txt": "backup\t/"})
 case("backup: off", "set up backup", "@esc", "turn off backup", env=B, see=["Backup is off."])
 case("backup: no folder picked", "set up backup", see=["Nothing changed."], lacks={"settings.txt": "backup\t/"})
-case("backup: restore of a file that is none", "restore", env={**B, "NUDGEOS_TEST_PICK": "~/NudgeOS 2026-12-01 09.00.nudgeosbackup"}, files={"~/NudgeOS 2026-12-01 09.00.nudgeosbackup": "hello", "tasks.txt": "open\t-\tKeep me\n"}, has={"tasks.txt": "Keep me"}, never=["Restored"])
+case("backup: restore of a file that is none", "restore", env={**B, "JARVIS_TEST_PICK": "~/Jarvis 2026-12-01 09.00.jarvisbackup"}, files={"~/Jarvis 2026-12-01 09.00.jarvisbackup": "hello", "tasks.txt": "open\t-\tKeep me\n"}, has={"tasks.txt": "Keep me"}, never=["Restored"])
 
 # ---- sync between Macs
 def same(*want, lacks=(), f="tasks.txt", on="ab"):
@@ -156,7 +156,7 @@ macs("sync: done on one is done on the other", *JOIN, ("b", "done with milk", "@
 macs("sync: undo travels too", *JOIN, ("b", "add a task, wrong one", "@esc", "sync now", "@esc", "undo", "@esc", "sync now"), ("a", "sync now"), files=AB, check=same("Milk", lacks=["rong one"]))
 macs("sync: both change while apart", *JOIN, ("a", "add a task, from a"), ("b", "add a task, from b", "@esc", "done with milk", "@esc", "sync now"), ("a", "sync now"), ("b", "sync now"), files=AB,
     check=same("rom a", "rom b", "Bread", lacks=["open\t-\tMilk"]))
-macs("sync: a wrong password gets nothing", ("a", "set up sync"), lambda w: w.type("b", "set up sync", NUDGEOS_TEST_PASSWORD="another-word-22"), ("a", "sync now"), files=AB,
+macs("sync: a wrong password gets nothing", ("a", "set up sync"), lambda w: w.type("b", "set up sync", JARVIS_TEST_PASSWORD="another-word-22"), ("a", "sync now"), files=AB,
     check=all_of(same("Bread", lacks=["Milk"], on="b"), same("Milk", lacks=["Bread"], on="a"), says("b", "That is not the password"), lambda w: None if len(w.shared()) == 1 else "the wrong one wrote a file"))
 macs("sync: nobody can read it in the drive", *JOIN, files=AB, check=lambda w: None if len(w.shared()) == 2 and not any(b"Milk" in f.read_bytes() or b"Bread" in f.read_bytes() for f in w.shared()) else "missing, or readable")
 macs("sync: a damaged file changes nothing", *JOIN, lambda w: [f.write_bytes(f.read_bytes()[:-9] + b"damaged!!") for f in w.shared()], ("a", "sync now"), files=AB, check=all_of(same("Milk", "Bread"), says("a", "I can't open")))
@@ -213,7 +213,7 @@ def write(mac, f, t): return lambda w: w.path(mac, f).write_text(t)
 def port_dir(w): d = w.root / "ports"; d.mkdir(exist_ok=True); return d
 def live(w, macs="ab", odd=None, secs=12):
     """All run with nobody at them, a gets a task: how long until the others have it? The drive takes no part."""
-    on = {"NUDGEOS_TEST_LIVE": str(port_dir(w))}
+    on = {"JARVIS_TEST_LIVE": str(port_dir(w))}
     ts = [threading.Thread(target=lambda m=m: w.type(m, f"@loop {secs}", **on)) for m in macs]
     for t in ts: t.start()
     time.sleep(4); w.drive.rename(w.root / "away")
@@ -238,14 +238,14 @@ def knock(w):
         if got and not got.startswith(b"\x15\x03"): w.bad.append(  # a TLS alert says only "refused"
             f"a stranger got an answer: {got!r}")
 macs("live: strangers bring and get nothing", *JOIN, lambda w: live(w, odd=knock), files=LIVE, check=all_of(soon, same("Right now", "Milk", "Bread"), lambda w: None if w.read("b", "tasks.txt").count("\n") == 3 else "something came in"))
-macs("live: another password is another group", ("a", "set up sync"), lambda w: w.drive.rename(w.root / "d1"), lambda w: w.drive.mkdir(), lambda w: w.type("b", "set up sync", NUDGEOS_TEST_PASSWORD="another-word-22"), lambda w: live(w), files=LIVE,
+macs("live: another password is another group", ("a", "set up sync"), lambda w: w.drive.rename(w.root / "d1"), lambda w: w.drive.mkdir(), lambda w: w.type("b", "set up sync", JARVIS_TEST_PASSWORD="another-word-22"), lambda w: live(w), files=LIVE,
     check=lambda w: "the lists met" if "Milk" in w.read("b", "tasks.txt") or "Right now" in w.read("b", "tasks.txt") or "Bread" in w.read("a", "tasks.txt") else None)
 macs("live: off is off", *JOIN, ("b", "turn off sync"), live, files=LIVE, check=same("Milk", "Bread", lacks=["Right now"], on="b"))
 def both(w): w.path("b", "tasks.txt").write_text(w.read("b", "tasks.txt") + "open\t-\tFrom b\n")
 macs("live: both at the same moment", *JOIN, lambda w: live(w, odd=both), files=LIVE, check=all_of(soon, same("Right now", "From b", "Milk", "Bread")))
 def fake(w):
     """b is gone, and somebody else answers under its name: says yes to everything, and keeps what it gets."""
-    on = {"NUDGEOS_TEST_LIVE": str(port_dir(w))}; w.type("b", "@loop 3", **on)
+    on = {"JARVIS_TEST_LIVE": str(port_dir(w))}; w.type("b", "@loop 3", **on)
     name = max(port_dir(w).iterdir(), key=lambda f: f.stat().st_mtime); got = []; s = socket.create_server(("127.0.0.1", 0)); s.settimeout(9); name.write_text(str(s.getsockname()[1]))
     def serve():
         try:
@@ -271,7 +271,7 @@ def aged(w):
 def drive2(w): w.drive.rename(w.root / "old-drive"); w.drive.mkdir()
 macs("sync: another drive does not beat a newer change", *JOIN, lambda w: time.sleep(.1), write("b", "tasks.txt", "done\t-\tMilk\n"), write("b", "shortcuts.txt", "sig\tcopy NEWER\n"), drive2, ("a", "set up sync"), ("b", "set up sync"), *ROUND, files={"a": {"tasks.txt": "open\t-\tMilk\nopen\t-\tBread\n", "shortcuts.txt": "sig\tcopy old\n"}, "b": {}},
     check=all_of(same("done\t-\tMilk", lacks=["Bread", "open\t-\tMilk"]), same("NEWER", lacks=["old"], f="shortcuts.txt")))
-FORGOT = {"NUDGEOS_TEST_PASSWORD": "a-word-i-know-now"}
+FORGOT = {"JARVIS_TEST_PASSWORD": "a-word-i-know-now"}
 macs("sync: one Mac, off, and on again with another password", ("a", "set up sync", "@esc", "turn off sync"), lambda w: w.type("a", "set up sync", **FORGOT), files=AB, check=lambda w: None if "first Mac" in w.said["a"] else "stuck")
 macs("sync: forgot it while off, two Macs", *JOIN, ("b", "turn off sync"), lambda w: w.type("b", "set up sync", **FORGOT), lambda w: None if "new sync password" in w.said["b"] else w.bad.append("no way out told"), lambda w: w.type("b", "new sync password", **FORGOT), lambda w: w.type("a", "set up sync", **FORGOT), *ROUND, files=AB, check=same("Milk", "Bread"))
 macs("sync: what a Mac left long ago brings nothing back", *JOIN, ("b", "turn off sync"), write("a", "tasks.txt", "open\t-\tKeep\n"), ("a", "sync now"), aged, ("a", "sync now"), ("a", "sync now"), files={"a": {"tasks.txt": "open\t-\tKeep\nopen\t-\tMilk\n"}, "b": {}}, check=same("Keep", lacks=["Milk"], on="a"))
@@ -307,10 +307,10 @@ def older(w):
     p = w.path("b", "shortcuts.txt"); p.write_text("sig\tcopy older\n"); os.utime(p, (time.time() - 60,) * 2)
 macs("sync: coming back does not beat what is newer", *JOIN, ("b", "turn off sync"), older, write("a", "shortcuts.txt", "sig\tcopy newer\n"), ("a", "sync now"), ("b", "set up sync"), *ROUND, files={"a": {"shortcuts.txt": "sig\tcopy first\n"}, "b": {}}, check=same("copy newer", lacks=["older"], f="shortcuts.txt"))
 macs("sync: the last change of a Mac that leaves arrives", *JOIN, ("a", "add a task, last one", "@esc", "sync now", "@esc", "turn off sync"), ("b", "sync now"), files=AB, check=same("ast one", on="b"))
-macs("sync: a new password reads first", *JOIN, ("b", "add a task, unread", "@esc", "sync now"), lambda w: w.type("a", "new sync password", "@esc", "sync now", NUDGEOS_TEST_PASSWORD="a-new-made-up-word"), files=AB, check=same("nread", on="a"))
+macs("sync: a new password reads first", *JOIN, ("b", "add a task, unread", "@esc", "sync now"), lambda w: w.type("a", "new sync password", "@esc", "sync now", JARVIS_TEST_PASSWORD="a-new-made-up-word"), files=AB, check=same("nread", on="a"))
 macs("sync: a Mac that left is not counted", *JOIN, ("b", "turn off sync"), ("a", "sync now"), files=AB, check=all_of(says("a", "This is the only Mac so far."), lambda w: None if len([f for f in w.shared() if " left " not in f.name]) == 1 else "it still counts", same("Milk", "Bread")))
-macs("sync: a copy the drive made is no Mac", *JOIN, lambda w: [(f.parent / (f.stem + " (1).nudgeossync")).write_bytes(f.read_bytes()) for f in w.shared()], ("a", "sync now"), files=AB, check=says("a", "In sync with 1 other Mac."))
-NEW = {"NUDGEOS_TEST_PASSWORD": "a-new-made-up-word"}
+macs("sync: a copy the drive made is no Mac", *JOIN, lambda w: [(f.parent / (f.stem + " (1).jarvissync")).write_bytes(f.read_bytes()) for f in w.shared()], ("a", "sync now"), files=AB, check=says("a", "In sync with 1 other Mac."))
+NEW = {"JARVIS_TEST_PASSWORD": "a-new-made-up-word"}
 macs("sync: a new password", *JOIN, lambda w: w.type("a", "new sync password", **NEW), ("b", "add a task, meanwhile", "@esc", "sync now"), lambda w: w.type("b", "set up sync", **NEW), ("a", "sync now"), files=AB, check=all_of(same("Milk", "Bread", "eanwhile"), says("a", "In sync with 1 other Mac.")))
 def twins(w):
     # Both set up before the drive has shown one the file of the other.
@@ -330,10 +330,10 @@ case("fitness: without Claude", "my fitness", tools=(), never=["Fine answer."])
 case("usage: nothing there yet", "my usage", tools=(), never=["error"])
 
 # ---- files
-case("files: a text file", "@file", env={"NUDGEOS_TEST_FILE": "~/a.txt"}, files={"~/a.txt": "The pump needs oil."}, see=["a.txt"])
-case("files: a program is no text", "@file", env={"NUDGEOS_TEST_FILE": "~/a.bin"}, files={"~/a.bin": b"\x00\x01\x02" * 50})
-case("files: a file with a password goes to nobody", "@file", "@2", env={"NUDGEOS_TEST_FILE": "~/p.txt"}, files={**CLAUDE, "~/p.txt": "my password is blue-horse-77"}, unsent=True)
-case("files: gone", "@file", env={"NUDGEOS_TEST_FILE": "~/none.txt"}, never=["none.txt has"])
+case("files: a text file", "@file", env={"JARVIS_TEST_FILE": "~/a.txt"}, files={"~/a.txt": "The pump needs oil."}, see=["a.txt"])
+case("files: a program is no text", "@file", env={"JARVIS_TEST_FILE": "~/a.bin"}, files={"~/a.bin": b"\x00\x01\x02" * 50})
+case("files: a file with a password goes to nobody", "@file", "@2", env={"JARVIS_TEST_FILE": "~/p.txt"}, files={**CLAUDE, "~/p.txt": "my password is blue-horse-77"}, unsent=True)
+case("files: gone", "@file", env={"JARVIS_TEST_FILE": "~/none.txt"}, never=["none.txt has"])
 
 # ---- keys
 case("keys: change one", "shortcut for tasks is control option J", see=["now does"], has={"settings.txt": "key tasks"})
@@ -347,8 +347,29 @@ case("settings: nonsense changes nothing", "@set =add banana", "@set blorp", "@s
 case("settings: Claude that is not there", "@set connect claude", "@set turn off updates", tools=(), has={"settings.txt": "updates\toff"}, lacks={"settings.txt": "writer\tclaude"})
 case("settings: a broken settings file", "@settings 0 ~HOME/a.png", files={"settings.txt": b"\xff\xfe\x00\x01broken"}, check=lambda h, d, s: None if (h / "a.png").exists() else "no window")
 
+# ---- the name from before
+def old_name(w):
+    new = w.homes["a"] / DATA; new.rename(new.parent / "NudgeOS")
+def moved(w):
+    old = w.homes["a"] / DATA; old = old.parent / "NudgeOS"
+    return None if old.is_symlink() and (old / "tasks.txt").exists() else "the old folder is not a link to the new one"
+macs("name: what NudgeOS kept is all there", old_name, ("a", "my tasks", "@esc", "add a task, a new one"), files={"a": {**MILK, "settings.txt": "asked models\tyes\npet\tFox\n"}}, check=all_of(moved, same("Milk", "new one", on="a"), same("pet\tFox", f="settings.txt", on="a")))
+def both_names(w): (w.homes["a"] / DATA).parent.joinpath("NudgeOS").mkdir(); (w.homes["a"] / DATA).parent.joinpath("NudgeOS/tasks.txt").write_text("open\t-\tOld\n")
+def empty_new(w): old_name(w); (w.homes["a"] / DATA).mkdir()
+macs("name: an empty new folder does not hide the old one", empty_new, ("a", "my tasks"), files={"a": MILK}, check=all_of(moved, same("Milk", on="a")))
+macs("name: a new folder is never replaced", both_names, ("a", "my tasks"), files={"a": MILK}, check=same("Milk", lacks=["Old"], on="a"))
+
 # ---- what's new
-case("news: walk through all, then none are new", *(["what's new", "@1"] + ["@1"] * 8 + ["@esc", "what's new"]), see=["Jarvis (beta)", "You have seen all of it"], has={"settings.txt": "news seen"})
+case("news: looked at once, then none are new", "what's new", "@1", "@tour close", "what's new", see=["You have seen all of it", "Take the tour"], has={"settings.txt": "news seen"})
+case("tour: the steps are done with the real keys", "take the tour", "@tap", "@loop 3", "@tour pet:Fox", "@tour next", "@tour close", has={"settings.txt": "Fox"})
+case("tour: closing it leaves nothing behind", "take the tour", "@tour close", "@tour next", "@fix", "add a task, buy milk", see=["Added: Buy milk"])
+case("tour: odd things from the page do nothing", "take the tour", "@tour back", "@tour pet:Nope", "@tour what", "my tasks", see=["to do"], files=MILK)
+case("back: Esc goes back one step, then closes", "settings pets", "health", "@esc", see=["Fix my text"])
+case("back: a list, then the menu, then nothing", "@tap", "my tasks", "@esc", see=["Add a task"], files=MILK)
+case("back: from the help pages", "@tap", "help", "@esc", see=["Fix my text"])
+def shut(h, d, s): return None if s.rstrip().endswith("2 Back |") else "something is still open"
+case("back: a click elsewhere closes it, however deep", "health", "@away", check=shut)
+case("back: an answer closes", "@tap", "add a task, buy milk", "@esc", "@esc", see=["Added: Buy milk"])
 case("news: skip", "@tap", "@2", "@esc", "@tap", files={"settings.txt": "asked models\tyes\n"}, see=["See what's new"], has={"settings.txt": "settings"})
 case("news: nothing is new to somebody new", "@first", "@esc", "@tap", never=["See what's new"])
 

@@ -1,8 +1,8 @@
-# NudgeOS
+# Jarvis
 
-Hold **⌃Space**, say what you need, let go. NudgeOS does it.
+Hold **⌃Space**, say what you need, let go. Jarvis does it.
 
-<img src="docs/pictures/menu.png" alt="The NudgeOS menu" width="560">
+<img src="docs/pictures/menu.png" alt="The Jarvis menu" width="560">
 
 A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, shows what you did today ready to share, asks an AI, shows your AI usage, reminds you to drink, move and breathe with a small pet, and keeps private things behind your fingerprint.
 
@@ -20,25 +20,25 @@ A small Mac app for people who would rather talk than click. It fixes your writi
 You need a Mac with an Apple chip, and macOS 15 or newer. Paste this in Terminal:
 
 ```bash
-curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
+curl -fsSL https://github.com/ayushlodhi11/jarvis/releases/latest/download/install.sh | zsh
 ```
 
-It downloads the [latest release](https://github.com/ayushlodhi11/nudgeos/releases/latest) (20 MB), checks it, signs the app for your Mac and opens it. Then the app asks two things: what should hear you, and who should fix your text. No password, no `sudo`. It updates itself after that. You can [read the script](scripts/install.sh) first.
+It downloads the [latest release](https://github.com/ayushlodhi11/jarvis/releases/latest) (20 MB), checks it, signs the app for your Mac and opens it. Then the app asks two things: what should hear you, and who should fix your text. No password, no `sudo`. It updates itself after that. You can [read the script](scripts/install.sh) first.
 
-Then hold **⌃Space** and say "help".
+Then type or say "take the tour". You try each thing once, with your own keys.
 
 ## Build it yourself
 
 You also need Apple's Command Line Tools (`xcode-select --install`).
 
 ```bash
-git clone https://github.com/ayushlodhi11/nudgeos.git
-cd nudgeos
+git clone https://github.com/ayushlodhi11/jarvis.git
+cd jarvis
 scripts/get-parts.sh
 scripts/build.sh
-scripts/sign-local.sh ~/Library/Caches/nudgeos/build/NudgeOS.app
-cp -R ~/Library/Caches/nudgeos/build/NudgeOS.app /Applications/
-open /Applications/NudgeOS.app
+scripts/sign-local.sh ~/Library/Caches/jarvis/build/Jarvis.app
+cp -R ~/Library/Caches/jarvis/build/Jarvis.app /Applications/
+open /Applications/Jarvis.app
 ```
 
 ## Guide
@@ -61,7 +61,7 @@ Sample data in all pictures.
 
 <img src="docs/pictures/usage.png" alt="Sample AI usage" width="560">
 
-**Jarvis (beta). Say "Jarvis, my tasks": it listens all the time if you want, on your Mac only, and answers in about half a second**
+**Talk without keys (beta). Say "Jarvis, my tasks": it listens all the time if you want, on your Mac only, and answers in about half a second**
 
 <img src="docs/pictures/listening.png" alt="Always listening for Jarvis, or a name you choose" width="560">
 
@@ -69,9 +69,9 @@ Sample data in all pictures.
 
 <img src="docs/pictures/settings.png" alt="Settings: General, Voice, AI, Keys, Nudges, Apps" width="560">
 
-**What's new, one thing at a time, only what you have not seen**
+**A tour with your own keys: do each thing once, in about a minute**
 
-<img src="docs/pictures/news.png" alt="Next, try it, back to the list, skip the rest" width="560">
+<img src="docs/pictures/tour.png" alt="The tour: a cat, what to say, and the keys to hold" width="560">
 
 **Your own one-word shortcuts: open, copy or run anything**
 
@@ -120,7 +120,7 @@ Nothing, unless you ask for it. The one exception is the daily check for a new v
 | picking a model to download | nothing about you: it comes from Hugging Face |
 | automatic updates, once a day | a request to GitHub for the newest version, nothing about you. Off: "turn off updates" |
 | "my usage" | a request to Claude for your own limits |
-| "my fitness" | a request to Claude, which reads your GoRun challenges and at least your last 30 days of Strava activities. Once it has worked, NudgeOS also asks by itself once a day. Off: "health", then Daily fitness check |
+| "my fitness" | a request to Claude, which reads your GoRun challenges and at least your last 30 days of Strava activities. Once it has worked, Jarvis also asks by itself once a day. Off: "health", then Daily fitness check |
 | asking about a file, when Claude or Codex answers | your question and the file's first 5,000 bytes of text |
 | "code for…" | whatever 1Password's own tool sends |
 

@@ -1,6 +1,6 @@
 /// Health nudges: the ones a person sets ("water every 3 hours"), which come as a notification, and what the pet
 /// says when the box opens and nothing was set. Pure: the clock comes in as minutes since 1 January 1970, local time.
-namespace nudgeos
+namespace jarvis
 
 pub const NUDGE_KINDS: [str; 5] = ["water", "move", "calm", "break", "fitness"]
 

@@ -1,4 +1,4 @@
-# Other people's work in NudgeOS
+# Other people's work in Jarvis
 
 Built into the app, or put next to it when you run `scripts/get-parts.sh`. Nothing below is stored in this repository.
 

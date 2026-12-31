@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 priv fn ready() -> Session {
     let s = Session {}

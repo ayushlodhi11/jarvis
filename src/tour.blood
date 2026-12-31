@@ -1,0 +1,93 @@
+namespace jarvis
+
+/// The hands-on tour: id, title, text, which keys, what to say, the practice text, the pet's pose, and the praise.
+/// A few things done with the real keys, one at a time.
+pub const STEPS: [[str; 8]; 6] = [
+    ["box", "Open the box", "Tap the keys once. It opens over any app.", "5", "", "", "come", "Nice. Everything starts here."],
+    ["talk", "Say it instead", "Hold the same keys while you talk, then let go.", "5", "add a task, drink water", "", "listen", "Heard you. No typing needed."],
+    ["fix", "Fix your writing", "The line is selected. Press the keys.", "0", "", "i has went to the shop yesterday", "ask", "Fixed. This works in any app."],
+    ["dictate", "Talk into any app", "Your words land where the cursor is.", "6", "see you at five", " ", "talk", "There they are. This works in any app."],
+    ["pet", "Meet your pet", "Click it. Then pick the one you like.", "", "", "", "", ""],
+    ["end", "You are ready", "", "5", "", "", "yay", ""],
+]
+
+/// What comes in the tour, and what this Mac can do yet.
+@derive(Copy)
+pub struct Able { news: bool, hands_on: bool, hears: bool, writes: bool }
+
+pub const MOST_CARDS: u64 = 4
+
+/// Which steps come. News first, for somebody who was here before. What this Mac cannot do yet is left out.
+pub fn tour_steps(can: Able) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if can.news { out.push("news") }
+    if !can.hands_on { return out }
+    for s in STEPS {
+        if (s[0] == "talk" || s[0] == "dictate") && !can.hears { continue }
+        if s[0] == "fix" && !can.writes { continue }
+        out.push(s[0].clone())
+    }
+    out
+}
+
+pub fn step_of(id: str) -> Option<u64> {
+    for i in 0..STEPS.len() { if STEPS[i][0] == id { return .Some(i) } }
+    .None
+}
+
+/// "⌃⇧Space" as its keys.
+pub fn caps(keys: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let left = keys.clone()
+    for m in ["⌃", "⌥", "⇧", "⌘"] {
+        if left.starts_with(m) {
+            out.push(m.clone())
+            left = left[m.len()..left.len()].clone()
+        }
+    }
+    if left.len() > 0 { out.push(left) }
+    out
+}
+
+/// What the page needs to know, as "name", "value", "name", "value".
+pub fn tour_page(steps: Vec<str>, at: u64, settings: str, pet: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if at >= steps.len() { return out }
+    for p in [["step", "${at}"], ["total", "${steps.len()}"], ["pet", pet.clone()], ["last", if at + 1 == steps.len() { "1" } else { "" }]] {
+        out.push(p[0].clone())
+        out.push(p[1].clone())
+    }
+    match step_of(steps[at]) {
+        .Some(i) => {
+            let s = STEPS[i]
+            let k = if s[3].len() > 0 { key_text(keys_of(settings, whole(s[3]).to_u64())) } else { "" }
+            let text = if s[0] == "end" { "Tap ${k} any time. I will be there." } else { s[2].clone() }
+            for p in [["title", s[1].clone()], ["text", text], ["say", s[4].clone()], ["field", s[5].clone()], ["pose", s[6].clone()], ["hold", if s[4].len() > 0 { "1" } else { "" }], ["pick", if s[0] == "pet" { "1" } else { "" }]] {
+                out.push(p[0].clone())
+                out.push(p[1].clone())
+            }
+            for c in caps(k) {
+                out.push("key")
+                out.push(c.clone())
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+/// The newest unseen things, few enough to read at one look.
+pub fn news_page(page: Vec<str>, seen: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for p in page { out.push(p.clone()) }
+    for p in ["title", "New in Jarvis", "text", "Since you last looked.", "pose", "yay"] { out.push(p.clone()) }
+    let left = unseen(seen)
+    for n in 0..left.len() {
+        if n >= MOST_CARDS { break }
+        out.push("card")
+        out.push(NEWS[left[n]][2].clone())
+        out.push("about")
+        out.push(NEWS[left[n]][3].clone())
+    }
+    out
+}

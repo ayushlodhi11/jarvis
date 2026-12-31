@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 priv fn first(typed: str) -> str {
     let r = menu_rows(typed, understand(typed), "", 20820)

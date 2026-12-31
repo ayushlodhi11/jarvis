@@ -1,5 +1,5 @@
 /// The menu as a search box: what each row says and does. Pure, so every row can be tested.
-namespace nudgeos
+namespace jarvis
 
 /// `run` is a sentence the app understands. One that ends in a space only fills the typing line.
 /// "?" shows how to dictate, "=ask " asks the rest, "=done 3" finishes that task.
@@ -10,7 +10,7 @@ priv const FEATURES: [[str; 4]; 27] = [
     ["Fix my text", "type it here, or select it and press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
     ["Health nudges", "\"water every 3 hours\"", "health", "nudge water meditate move stretch break vitamins remind reminder fitness"],
     ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
-    ["Jarvis (beta)", "say \"Jarvis, ...\" without keys", "listening", "always listening wake word voice hands free on dictation"],
+    ["Talk without keys (beta)", "say \"Jarvis, ...\" any time", "listening", "always listening wake word voice hands free on dictation"],
     ["Record a voice note", "saved with its words, on this Mac", "record", "recording memo audio meeting"],
     ["My shortcuts", "one word that opens, copies or runs", "my shortcuts", "quick words custom launch script open"],
     ["Recent", "what you asked lately", "recent", "history again last"],

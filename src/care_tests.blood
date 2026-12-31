@@ -1,4 +1,4 @@
-namespace nudgeos
+namespace jarvis
 
 test "clear secrets go to nobody" {
     for q in ["my aadhaar number is 1234 5678 9012 is that valid", "my PAN is ABCDE1234F", "is abcde1234f, a real pan", "my otp is 482193", "my atm code is 4821", "my card is 4111.1111.1111.1111", "is 4111-1111-1111-1111 a visa", "my cvc is 123", "my pass word is hunter2", "my API-key is abcd1234efgh", "check this token \"ghp_abcdefghijk123\"", "key:${"AKIA"}ABCDEFGHIJKLMNOP", "postgres://sam:hunter2@db.example.com", "password = hunter2", "password: hunter2", "my pin for the bank is 4821", "otp 482193"] {

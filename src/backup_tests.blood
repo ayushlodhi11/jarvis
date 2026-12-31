@@ -1,9 +1,9 @@
-namespace nudgeos
+namespace jarvis
 
 test "a backup comes back as it was" {
     let t = pack("things", ["a\nb\n", "", "x\ty"]) ?? ""
     assert unpack(t, "things") == .Some(["a\nb\n", "", "x\ty"])
-    assert unpack(t, "private").is_none() && unpack("", "things").is_none() && unpack("NudgeOS 2 things", "things").is_none()
+    assert unpack(t, "private").is_none() && unpack("", "things").is_none() && unpack("Jarvis 2 things", "things").is_none()
     assert pack("things", ["bad \u{1e} mark"]).is_none()
 }
 

@@ -1,5 +1,5 @@
 /// What the box does next. Pure: no microphone, screen or clock in here, so every path is testable.
-namespace nudgeos
+namespace jarvis
 
 /// A press shorter than this is a tap, not talking.
 pub const TAP_MS: u64 = 250

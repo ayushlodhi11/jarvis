@@ -1,6 +1,6 @@
 /// Always listening: what a sentence heard in the room means for us, quick words a person makes, the list of
 /// recent asks, and the time of a reminder. Pure, so every path can be tested without a microphone.
-namespace nudgeos
+namespace jarvis
 
 /// `No` is talk that was not for us. It is dropped at once.
 @derive(Eq)

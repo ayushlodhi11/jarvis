@@ -5,7 +5,7 @@
 ///   R start                                               Strava was read from this day on
 ///   M                                                     Strava had more than was read
 ///   A id day sport metres                                 one activity
-namespace nudgeos
+namespace jarvis
 
 pub const FITNESS_SETUP: str = "To see your challenges here, once:\n1. Open go-run.pages.dev, connect with Strava and join a challenge.\n2. Connect Strava in Claude: Settings, Connectors.\n3. In Terminal: claude mcp add -s user -t http gorun https://go-run.pages.dev/mcp\n4. Then: claude mcp login gorun"
 
