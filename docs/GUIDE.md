@@ -122,12 +122,24 @@ Install the command line tool of [1Password](https://developer.1password.com/doc
 | Move | What happens |
 |---|---|
 | Hold ⌃Space, talk, let go | it does what you said |
-| Tap ⌃Space | the menu: type to search, Return runs the marked row |
+| Tap ⌃Space | the box: type to search, Return runs the marked row |
 | Esc | closes anything |
 
-If it misunderstands, tap ⌃Space and pick what you meant. For fixing text, tasks, usage, fitness, help and the nudge it remembers your phrase.
+If it misunderstands, tap ⌃Space and pick what you meant. For fixing text, tasks, usage, fitness and help it remembers your phrase.
 
-<img src="pictures/listen.png" alt="The menu while listening, with a small red light above it" width="560">
+**The box, from top to bottom:**
+
+1. **Your pet and its bubble.** Answers, errors and tips all show here, and the box stays open.
+2. **The typing line.** The microphone listens until you click it again. The paperclip takes a file.
+3. **The list.** It scrolls.
+
+If I hear nothing, the bubble says so. Just hold ⌃Space again, or type:
+
+<img src="pictures/unheard.png" alt="My ears missed that, with the list still open" width="560">
+
+While it listens:
+
+<img src="pictures/listen.png" alt="The box while listening, with a small red light above it" width="560">
 
 Type to search it:
 
@@ -199,6 +211,14 @@ The menu shows who gets a question: "Ask your Mac" or "Ask Claude (online)". Bef
 
 This looks for common words and patterns. It cannot catch everything, so think before you send.
 
+### Ask about a file
+
+Click the paperclip, or drop a file on the open box: text, a PDF, or a picture with writing in it. It is read on your Mac.
+
+<img src="pictures/file.png" alt="A file was added: ask about it, fix it or copy its text" width="560">
+
+Only the first 5,000 bytes are used. The row says who answers. A file with a password or an ID in it goes to nobody.
+
 ### AI usage
 
 <img src="pictures/usage.png" alt="AI usage with sample numbers" width="560">
@@ -221,15 +241,34 @@ Every opening needs your fingerprint or Mac password. The file is encrypted, and
 
 ### Health
 
-Once a day, between 6 and 11 in the morning, NudgeOS gives you one short line to get you moving or breathing, then your next task. It waits until you are at the Mac, and it is on from the start.
+**Nudges you set** come as a small card in the corner, with your pet. It never takes your keyboard.
 
-<img src="pictures/nudge.png" alt="A morning nudge and the next task" width="560">
+<img src="pictures/nudge.png" alt="A cat with a glass of water: Done, or In 10 min" width="360">
 
-| Say | Does |
+| Say or type | Does |
 |---|---|
-| "nudge me" | a nudge now |
-| "turn off the morning nudge" | stops the daily one; "turn on" brings it back |
-| "my fitness" | what to do today, then your challenges: done, left, and kilometres a day |
+| "water every 3 hours" | a water nudge |
+| "every morning ask me to meditate" | at 7 in the morning |
+| "nudge me to take my vitamins every day at 9" | your own words |
+| "health" | the list: add, change, pause, remove |
+| "stop water nudges" | pauses those |
+| "turn off nudges" | all of them; "turn on nudges" brings them back |
+
+<img src="pictures/health.png" alt="A list of health nudges with their times" width="560">
+
+Good to know:
+
+- "Every … hours" runs from 8 in the morning to 9 in the evening. The shortest is 15 minutes.
+- A card comes only while you are at the Mac, and two never come within 10 minutes.
+- Missed one? Your pet tells you when you next open the box.
+
+**Nothing set?** Then nothing pops up. When you open the box, your pet brings up one thing: what you usually do around now, a break if you sat for long, or something for the time of day. "Done" teaches it what is usual. "Not now" keeps it quiet for two hours.
+
+**Your pet.** Say "my pet" to pick one of eight, or "call my pet Coco".
+
+<img src="pictures/pets.png" alt="Cat, dog, fox, panda, penguin, bunny, frog and dragon" width="560">
+
+**My fitness.** Say "my fitness": what to do today, then your challenges: done, left, and kilometres a day. After it worked once, NudgeOS also looks by itself once a day, so your pet knows. That is one small request to Claude; "health", then Daily fitness check turns it off.
 
 <img src="pictures/fitness.png" alt="What to do today, then a sample challenge: 35.5 of 60 km" width="560">
 
@@ -287,7 +326,7 @@ From then on it runs once a day by itself and keeps the last 14 days.
 | "restore private" | adds what is missing; never changes what is here |
 | "turn off backup" | stops it; the files stay |
 
-In the everyday backup: tasks, settings, learned phrases and your accounts list. Private is never in it. After you change something in Private, say "back up private" again.
+In the everyday backup: tasks, days, health nudges, settings, learned phrases and your accounts list. Private is never in it. After you change something in Private, say "back up private" again.
 
 **On a new Mac:** install NudgeOS, say "restore", then "restore private", then "set up backup".
 
@@ -305,7 +344,10 @@ Do this, and you should see that. Use made-up details.
 | 2 | Say "what's next?" and let go | your tasks |
 | 3 | Tap ⌃Space, type `fit` | "My fitness" comes first; Return runs it |
 | 4 | Press Esc | everything closes |
-| 5 | Hold ⌃Space and say nothing | nothing is done |
+| 5 | Hold ⌃Space and say nothing | "My ears missed that" in the bubble; the list stays |
+| 5b | Type a few words, then do 5 again | your words are still there |
+| 5c | Click the microphone, talk, click it again | the same as holding ⌃Space |
+| 5d | Click your pet | it giggles |
 
 ### Fix my text
 
@@ -377,7 +419,12 @@ Do this, and you should see that. Use made-up details.
 | 26 | Say "my fitness" without GoRun | how to connect it |
 | 27 | Say "my fitness" with GoRun | "Today: … km" first, then each challenge, done and left |
 | 28 | Say "code for GitHub" without `op` | what to install |
-| 29 | Say "nudge me" | one line to get you moving |
+| 29 | Say "water every 3 hours" | it is in the list, and your pet cheers |
+| 29b | Say "health", pick Add a nudge, Water, your pet's own words, Every hour | a second one |
+| 29c | Type "nudge me to stretch my back every 15 minutes", keep working | a card after 15 minutes (from 8 in the morning to 9 in the evening) |
+| 29d | Click "In 10 min" on it | it comes back |
+| 29e | Say "my pet", pick Dragon, type a name | a dragon with your name |
+| 29f | Click the paperclip, pick a text file, press Return | what it says, in short |
 | 30 | Say "shortcut for tasks is control option J", press ⌃⌥J | your tasks |
 | 31 | Say "help", press → | all the pages |
 | 31b | Say "check for updates" | "You have the newest version", or it updates and restarts |
@@ -415,6 +462,8 @@ All in `~/Library/Application Support/NudgeOS`:
 | `days.txt` | what you finished and noted, day by day |
 | `settings.txt` | your choices and shortcuts |
 | `accounts.txt` | your Claude and Codex accounts, if you made it |
+| `nudges.txt` | your health nudges |
+| `habits.txt` | when you pressed Done, for the last 30 days |
 | `phrases.txt` | phrases it learned from your picks |
 | `private.bin` | Private, encrypted |
 | `models/` | the local writing model |
@@ -430,7 +479,7 @@ The speech model is in `~/Library/Application Support/hex/models`, shared with [
 
 | You see | Do this |
 |---|---|
-| ⌃Space does nothing | check that NudgeOS is open, then see [Two permissions](#two-permissions) |
+| ⌃Space does nothing | open NudgeOS again: the box shows if it was running. Then see [Two permissions](#two-permissions) |
 | It hears nothing | System Settings → Sound → Input, and the Microphone permission |
 | ⌃⌥F or dictation asks for Accessibility | switch NudgeOS on there, then try again |
 | "did not answer" from Claude or Codex | open it in Terminal and sign in again |

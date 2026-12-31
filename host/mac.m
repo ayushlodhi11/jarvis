@@ -5,9 +5,12 @@
 #import <Carbon/Carbon.h>
 #import <CommonCrypto/CommonCrypto.h>
 #import <LocalAuthentication/LocalAuthentication.h>
+#import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <Vision/Vision.h>
+#import <WebKit/WebKit.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
@@ -17,7 +20,7 @@
 #include <sys/un.h>
 #include "transcribe.h"
 
-enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP };
+enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER };
 #define RATE 16000
 #define MAX_SAMPLES (RATE * 181)
 #define MIN_SAMPLES (RATE / 5)
@@ -84,6 +87,15 @@ void nos_backup_forget(void);
 uint64_t nos_there(void);
 uint64_t nos_type(const uint8_t *text, size_t n);
 void nos_test_pick(uint64_t row, const uint8_t *text, size_t n);
+uint64_t nos_held(void);
+uint64_t nos_open(void);
+void nos_pet(const uint8_t *kind, size_t n);
+void nos_pose(const uint8_t *pose, size_t n, uint64_t offer);
+void nos_bubble(const uint8_t *text, size_t n);
+void nos_hint(const uint8_t *text, size_t n);
+void nos_card(const uint8_t *text, size_t n);
+uint64_t nos_attached(uint8_t *out, size_t cap, uint64_t *size);
+int64_t nos_minute(void);
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static float pcm[MAX_SAMPLES];
@@ -120,35 +132,173 @@ static void post(int ev) {
 
 // ---- panel
 
-@interface NosView : NSView
-@property(copy) NSString *text;
-@property BOOL live;
+// The pet: drawn by the system's web view from two files inside the app, with no way out to the internet.
+static NSString *dropped; // a file let go on the box, waiting to be read
+static NSString *pet_kind = @"Cat";
+@interface NosPet : NSView <WKNavigationDelegate>
+@property WKWebView *web;
+@property(copy) NSString *want;
+@property BOOL ready;
+@property int click;
 @end
-@implementation NosView
-- (NSDictionary *)style {
-    return @{NSFontAttributeName: [NSFont systemFontOfSize:self.text.length > 700 ? 14 : 19 weight:NSFontWeightRegular],
-             NSForegroundColorAttributeName: NSColor.whiteColor};
+@implementation NosPet
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (NSView *)hitTest:(NSPoint)p { return NSPointInRect(p, self.frame) ? self : nil; } // the web view gets no clicks
+- (void)mouseDown:(NSEvent *)e { (void)e; if (self.click) post(self.click); }
+- (void)begin {
+    WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+    c.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    self.web = [[WKWebView alloc] initWithFrame:self.bounds configuration:c];
+    [self.web setValue:@NO forKey:@"drawsBackground"];
+    self.web.navigationDelegate = self;
+    [self addSubview:self.web];
+    self.accessibilityElement = YES;
+    self.accessibilityRole = NSAccessibilityButtonRole;
+    self.accessibilityLabel = @"Your pet";
+    NSString *(^file)(NSString *) = ^(NSString *n) { return [NSString stringWithContentsOfFile:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:n] encoding:NSUTF8StringEncoding error:nil] ?: @""; };
+    [self.web loadHTMLString:[NSString stringWithFormat:@"<!DOCTYPE html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'\">"
+        "<style>%@ html,body{margin:0;height:100%%;overflow:hidden;background:none}body{display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;box-sizing:border-box}svg{overflow:visible}</style><body><script>%@\n"
+        "let t;function put(k,p){document.body.innerHTML=petSvg(k,p,%d)}function go(k,p,c){clearTimeout(t);if(c){put(k,'come');t=setTimeout(()=>put(k,p),1900)}else put(k,p)}</script>",
+        file(@"pets.css"), file(@"pets.js"), (int)(self.bounds.size.height * 0.72)] baseURL:nil];
 }
-- (CGFloat)textLeft { return 52; }
-- (CGFloat)heightForWidth:(CGFloat)w {
-    NSRect r = [self.text boundingRectWithSize:NSMakeSize(w - self.textLeft - 24, 700)
-                                       options:NSStringDrawingUsesLineFragmentOrigin attributes:self.style];
-    return MAX(64, ceil(r.size.height) + 40);
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { (void)w; (void)n; self.ready = YES; if (self.want) [self.web evaluateJavaScript:self.want completionHandler:nil]; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { (void)w; [self.web removeFromSuperview]; self.web = nil; self.ready = NO; if (self.window.visible) [self begin]; }
+- (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))ok { (void)w; ok([a.request.URL.absoluteString isEqual:@"about:blank"] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel); }
+// Only names made of letters reach the script.
+- (void)pose:(NSString *)pose comes:(BOOL)comes {
+    NSCharacterSet *odd = NSCharacterSet.letterCharacterSet.invertedSet;
+    if ([pose rangeOfCharacterFromSet:odd].length || [pet_kind rangeOfCharacterFromSet:odd].length) return;
+    self.want = [NSString stringWithFormat:@"go('%@','%@',%d)", pet_kind, pose, comes && !test_board];
+    if (!self.web) [self begin]; else if (self.ready) [self.web evaluateJavaScript:self.want completionHandler:nil];
+}
+- (void)leave { self.want = nil; if (self.ready) [self.web evaluateJavaScript:@"clearTimeout(t);document.body.innerHTML=''" completionHandler:nil]; }
+@end
+
+static NSButton *small_button(NSString *title, id target, SEL does, NSView *in) {
+    NSButton *b = [NSButton buttonWithTitle:title target:target action:does];
+    b.bezelStyle = NSBezelStylePush;
+    b.controlSize = NSControlSizeSmall;
+    b.refusesFirstResponder = YES;
+    b.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    [b sizeToFit];
+    [in addSubview:b];
+    return b;
+}
+
+// A thin bar over the list, also for people whose Mac always shows the wide one.
+@interface NosScroll : NSScroller
+@end
+@implementation NosScroll
++ (BOOL)isCompatibleWithOverlayScrollers { return YES; }
++ (CGFloat)scrollerWidthForControlSize:(NSControlSize)c scrollerStyle:(NSScrollerStyle)s { (void)c; (void)s; return 8; }
+- (void)drawKnobSlotInRect:(NSRect)r highlight:(BOOL)h { (void)r; (void)h; }
+- (void)drawKnob {
+    NSRect k = [self rectForPart:NSScrollerKnob];
+    [[NSColor colorWithWhite:1 alpha:0.3] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMidX(k) - 2, k.origin.y + 3, 4, MAX(8, k.size.height - 6)) xRadius:2 yRadius:2] fill];
+}
+@end
+// The bar lies over the words instead of taking room from them.
+@interface NosRoll : NSScrollView
+@end
+@implementation NosRoll
+- (void)tile {
+    [super tile];
+    self.contentView.frame = self.bounds;
+    self.verticalScroller.frame = NSMakeRect(self.bounds.size.width - 9, 4, 8, self.bounds.size.height - 8);
+}
+@end
+
+#define BOX_W 620
+#define BUB_X 112
+#define FIELD_H 48
+#define LIST_H 312 // nine rows; a fade at the bottom says there are more
+
+// The box: the pet and what it says on top, always in the same place. Below it, while the menu is open, the typing line and the list.
+@interface NosFade : NSView
+@property(weak) NSScrollView *over;
+@end
+@implementation NosFade
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
+- (void)drawRect:(NSRect)d {
+    (void)d;
+    NSRect seen = self.over.contentView.bounds;
+    if (NSMaxY(seen) >= self.over.documentView.frame.size.height - 20) return;
+    [[[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:0.09 alpha:1] endingColor:[NSColor colorWithWhite:0.09 alpha:0]] drawInRect:self.bounds angle:90];
+}
+@end
+
+@interface NosBox : NSView
+@property NosFade *fade;
+@property(copy) NSString *text; // all that is on screen, as words, for test runs
+@property(copy) NSString *said;
+@property BOOL oops, offer, open;
+@property NosPet *pet;
+@property NSScrollView *words, *list;
+@property NSTextField *field;
+@property NSButton *mic, *clip, *did, *later;
+@property CGFloat top;
+@end
+@implementation NosBox
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)didIt:(id)x { (void)x; post(EV_DID); }
+- (void)notNow:(id)x { (void)x; post(EV_LATER); }
+- (void)attach:(id)x { (void)x; post(EV_ATTACH); }
+- (NSRect)bubble { CGFloat h = self.top - 20; return NSMakeRect(BUB_X, 12, BOX_W - BUB_X - 18, h); }
+// Puts everything in place and says how high the box is.
+- (CGFloat)arrange {
+    NSFont *f = [NSFont systemFontOfSize:self.said.length > 700 ? 13.5 : 16];
+    NSTextView *t = self.words.documentView;
+    CGFloat w = BOX_W - BUB_X - 18 - 28;
+    [t.textStorage setAttributedString:[[NSAttributedString alloc] initWithString:self.said ?: @"" attributes:@{NSFontAttributeName: f,
+        NSForegroundColorAttributeName: self.oops ? [NSColor colorWithRed:1 green:0.89 blue:0.66 alpha:1] : NSColor.whiteColor}]];
+    CGFloat all = ceil([t.string boundingRectWithSize:NSMakeSize(w, 100000) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName: f}].size.height) + 2;
+    CGFloat shown = MIN(all, self.open ? 330 : 600), extra = self.offer ? 30 : 0;
+    self.top = MAX(96, shown + extra + 22 + 20);
+    NSRect b = self.bubble;
+    self.words.frame = NSMakeRect(b.origin.x + 14, b.origin.y + (b.size.height - shown - extra) / 2, w, shown);
+    t.frame = NSMakeRect(0, 0, w, all);
+    [t scrollPoint:NSZeroPoint];
+    self.did.hidden = self.later.hidden = !self.offer;
+    CGFloat y = NSMaxY(self.words.frame) + 6;
+    [self.did setFrameOrigin:NSMakePoint(b.origin.x + 14, y)];
+    [self.later setFrameOrigin:NSMakePoint(NSMaxX(self.did.frame) + 6, y)];
+    self.pet.frame = NSMakeRect(4, 6, 104, 86);
+    for (NSView *v in @[self.field, self.mic, self.clip, self.list, self.fade]) v.hidden = !self.open;
+    self.field.frame = NSMakeRect(22, self.top + 8, BOX_W - 22 - 88, 30);
+    self.mic.frame = NSMakeRect(BOX_W - 82, self.top + 6, 32, 32);
+    self.clip.frame = NSMakeRect(BOX_W - 48, self.top + 6, 32, 32);
+    self.list.frame = NSMakeRect(0, self.top + FIELD_H, BOX_W, LIST_H);
+    self.fade.frame = NSMakeRect(18, self.top + FIELD_H + LIST_H - 40, BOX_W - 36, 40);
+    self.fade.needsDisplay = YES;
+    [self setNeedsDisplay:YES];
+    return self.open ? self.top + FIELD_H + LIST_H + 8 : self.top;
 }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    NSRect b = self.bounds;
-    [[NSColor colorWithWhite:0.09 alpha:0.97] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:18 yRadius:18] fill];
-    pthread_mutex_lock(&lock);
-    float lv = level;
-    pthread_mutex_unlock(&lock);
-    CGFloat r = self.live ? 6 + 9 * MIN(1.0f, lv * 8) : 6;
-    [(self.live ? NSColor.systemRedColor : NSColor.systemGreenColor) setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(28 - r, NSMidY(b) - r, 2 * r, 2 * r)] fill];
-    CGFloat h = [self heightForWidth:b.size.width] - 40;
-    [self.text drawWithRect:NSMakeRect(self.textLeft, NSMidY(b) - MAX(h, 24) / 2, b.size.width - self.textLeft - 24, MAX(h, 24))
-                    options:NSStringDrawingUsesLineFragmentOrigin attributes:self.style];
+    [[NSColor colorWithWhite:0.09 alpha:0.98] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:18 yRadius:18] fill];
+    NSRect b = self.bubble;
+    [(self.oops ? [NSColor colorWithRed:0.29 green:0.22 blue:0.11 alpha:1] : [NSColor colorWithWhite:0.2 alpha:1]) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:12 yRadius:12] fill];
+    NSBezierPath *tip = [NSBezierPath bezierPath];
+    CGFloat y = MIN(NSMidY(b), 56);
+    [tip moveToPoint:NSMakePoint(b.origin.x + 1, y - 7)];
+    [tip lineToPoint:NSMakePoint(b.origin.x - 7, y)];
+    [tip lineToPoint:NSMakePoint(b.origin.x + 1, y + 7)];
+    [tip fill];
+    if (self.open) { [[NSColor colorWithWhite:1 alpha:0.12] setFill]; NSRectFillUsingOperation(NSMakeRect(16, self.top + FIELD_H - 2, BOX_W - 32, 1), NSCompositingOperationSourceOver); }
+}
+// A file dropped anywhere on the box.
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)d { (void)d; return self.open ? NSDragOperationCopy : NSDragOperationNone; }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)d {
+    NSURL *u = [NSURL URLFromPasteboard:d.draggingPasteboard];
+    if (!u.isFileURL) return NO;
+    dropped = u.path;
+    post(EV_ATTACH);
+    return YES;
 }
 @end
 
@@ -170,7 +320,8 @@ static void post(int ev) {
 @end
 
 static NosPanel *panel;
-static NosView *view;
+static bool picking; // a file window of ours is open
+static NosBox *view;
 
 // Escape is ours only while something of ours is on screen.
 static void grab_esc(void) {
@@ -268,7 +419,7 @@ void nos_sign(uint64_t state) {
 static void place(NSView *content, CGFloat h) {
     if (panel.contentView != content) panel.contentView = content;
     NSRect screen = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
-    CGFloat w = 620, top = NSMaxY(screen) - (content == view ? 180 : 120);
+    CGFloat w = BOX_W, top = NSMaxY(screen) - 120;
     [panel setFrame:NSMakeRect(NSMidX(screen) - w / 2, top - h, w, h) display:YES];
     grab_esc();
 }
@@ -276,10 +427,13 @@ static void place(NSView *content, CGFloat h) {
 // ---- menu
 
 #define ROW_H 34
-#define TOP_H 84
+#define TOP_H 6
 static NSString *picked = @"";
 static bool secret_view; // set before something private is drawn, so it is never capturable, not even for a moment
 static uint64_t picked_row;
+
+static double key_down_at, key_up_at; // when the keys really moved, in seconds: opening the microphone can hold up the news
+uint64_t nos_held(void) { return (uint64_t)(MAX(0, key_up_at - key_down_at) * 1000); }
 
 static void guard_field(void);
 @interface NosMenu : NSView <NSTextFieldDelegate>
@@ -311,7 +465,7 @@ static void guard_field(void);
 - (void)move:(NSInteger)by {
     NSInteger i = self.at;
     do { i += by; } while (i >= 0 && i < (NSInteger)self.rows.count && ![self ready:i]);
-    if ([self ready:i]) { self.at = i; [self setNeedsDisplay:YES]; }
+    if ([self ready:i]) { self.at = i; [self setNeedsDisplay:YES]; [self scrollRectToVisible:NSMakeRect(0, TOP_H + ROW_H * i - 6, 10, ROW_H + 12)]; }
 }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)t doCommandBySelector:(SEL)sel {
     (void)c;
@@ -328,19 +482,21 @@ static void guard_field(void);
     }
     return NO;
 }
+- (void)talk:(id)x {
+    (void)x;
+    key_down_at = key_up_at = 0;
+    if (sign.state == 1) key_up_at = 60; // a click is never a short tap
+    post(sign.state == 1 ? EV_UP : EV_DOWN);
+}
 - (void)controlTextDidChange:(NSNotification *)n { (void)n; guard_field(); post(EV_TYPED); }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     NSRect b = self.bounds;
-    [[NSColor colorWithWhite:0.09 alpha:0.98] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:18 yRadius:18] fill];
     NSMutableParagraphStyle *cut = [NSMutableParagraphStyle new];
     cut.lineBreakMode = NSLineBreakByTruncatingTail;
     NSMutableParagraphStyle *right = [cut mutableCopy];
     right.alignment = NSTextAlignmentRight;
     CGFloat w = b.size.width;
-    [self.head drawInRect:NSMakeRect(24, 14, w - 48, 18) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13],
-        NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.65], NSParagraphStyleAttributeName: cut}];
     for (NSInteger i = 0; i < (NSInteger)self.rows.count; i++) {
         NSRect r = NSMakeRect(10, TOP_H + ROW_H * i, w - 20, ROW_H);
         BOOL on = [self ready:i];
@@ -441,11 +597,13 @@ void nos_pages(const uint8_t *text, size_t n) {
 
 static uint64_t gave_back; // when the keyboard went back to the other app
 
+static void hint(NSString *t);
 static void menu_close(void) {
     if (!panel.typing) return;
     gave_back = nos_now_ms();
     panel.typing = NO;
     menu.field.stringValue = @""; // what was typed does not stay behind
+    hint(@"What do you need?");
     [panel orderOut:nil]; // gives the keyboard back to the app being used
     panel.ignoresMouseEvents = YES;
 }
@@ -458,66 +616,151 @@ static void fill_menu(NSString *rows) {
     }
     menu.rows = all;
     menu.at = 0;
+    menu.frame = NSMakeRect(0, 0, BOX_W, MAX(LIST_H, menu.height));
+    [menu scrollPoint:NSZeroPoint];
     NSMutableString *seen = [NSMutableString stringWithFormat:@"%@\n[%@]", menu.head, menu.field.stringValue];
     for (NSUInteger i = 0; i < all.count; i++) [seen appendFormat:@"\n%lu %@ | %@", (unsigned long)i + 1, all[i][0], all[i][1]];
     view.text = seen;
 }
 
 void nos_rows(const uint8_t *rows, size_t n) {
-    if (panel.contentView != menu) return;
+    if (panel.contentView != view || !view.open) return;
     fill_menu(str(rows, n));
-    NSRect f = panel.frame; // the typing line stays where it is, only the bottom edge moves
-    CGFloat h = menu.height;
-    [panel setFrame:NSMakeRect(f.origin.x, NSMaxY(f) - h, f.size.width, h) display:YES];
     [menu setNeedsDisplay:YES];
 }
 
+static NSString *next_pose; // for what is said next, then the pet just talks
+static bool next_offer;
+
+// The bubble's words, with the pet acting them out.
+static void bubble(NSString *text) {
+    bool fresh = test_board || !panel.visible || panel.contentView != view;
+    bool same = !fresh && [text isEqual:view.said];
+    NSString *pose = next_pose ?: @"talk";
+    view.oops = [pose isEqual:@"oops"];
+    if (view.oops) pose = @"ask";
+    view.said = text;
+    view.offer = next_offer;
+    if (!same || next_pose) [view.pet pose:pose comes:fresh];
+    next_pose = nil;
+    next_offer = false;
+}
+
+void nos_pose(const uint8_t *pose, size_t n, uint64_t offer) { next_pose = str(pose, n); next_offer = offer != 0; }
+void nos_pet(const uint8_t *kind, size_t n) { if (n) pet_kind = str(kind, n); }
+uint64_t nos_open(void) { return panel.typing && panel.contentView == view; }
+
+static void hint(NSString *t) {
+    menu.field.placeholderAttributedString = [[NSAttributedString alloc] initWithString:t attributes:@{NSFontAttributeName: menu.field.font,
+        NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.5]}];
+}
+void nos_hint(const uint8_t *text, size_t n) { hint(str(text, n)); }
+
+// New words from the pet over the same list.
+void nos_bubble(const uint8_t *text, size_t n) {
+    if (panel.contentView != view || !view.open) return;
+    menu.head = view.text = str(text, n);
+    bubble(menu.head);
+    place(view, view.arrange);
+}
+
 void nos_menu(const uint8_t *head, size_t hn, const uint8_t *rows, size_t rn, const uint8_t *field, size_t fn, uint64_t take) {
-    if (!menu) {
-        menu = [[NosMenu alloc] initWithFrame:NSMakeRect(0, 0, 620, 100)];
-        NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(22, 40, 576, 30)];
-        f.font = [NSFont systemFontOfSize:20];
-        f.textColor = NSColor.whiteColor;
-        f.bordered = NO;
-        f.drawsBackground = NO;
-        f.focusRingType = NSFocusRingTypeNone;
-        f.usesSingleLineMode = YES;
-        f.cell.scrollable = YES;
-        f.placeholderAttributedString = [[NSAttributedString alloc] initWithString:@"What do you need?" attributes:@{NSFontAttributeName: f.font,
-            NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.5]}];
-        f.automaticTextCompletionEnabled = NO;
-        f.delegate = menu;
-        menu.field = f;
-        [menu addSubview:f];
-    }
     menu.head = str(head, hn);
     menu.field.stringValue = str(field, fn);
     fill_menu(str(rows, rn));
     if (take != 1) menu.at = -1; // listening picks nothing, and a finished task takes an arrow key first
-    view.live = NO;
+    if (!take && !next_pose) next_pose = @"listen";
+    bubble(menu.head);
+    view.open = YES;
     if (take) nos_sign(0);
     guard_field();
-    place(menu, menu.height);
+    place(view, view.arrange);
     [menu setNeedsDisplay:YES];
-    if (test_board) return;
-    if (!take) { [panel orderFrontRegardless]; return; }
+    if (!take) { if (!test_board) { [panel orderFrontRegardless]; [CATransaction flush]; } return; }
     panel.ignoresMouseEvents = NO;
     panel.typing = YES;
+    if (test_board) return;
     [panel makeKeyAndOrderFront:nil];
-    [panel makeFirstResponder:menu.field];
+    // Focused once and kept: macOS leaves an unseen window behind every time a typing line gets the focus anew.
+    if (!menu.field.currentEditor) [panel makeFirstResponder:menu.field];
     menu.field.currentEditor.selectedRange = NSMakeRange(menu.field.stringValue.length, 0);
 }
 
-
+// While the menu is open a message goes into its bubble and the list stays. The exceptions give the keyboard back:
+// something to paste elsewhere, and anything private.
 void nos_show(const uint8_t *text, size_t n, uint64_t live) {
-    view.text = str(text, n);
-    view.live = live != 0;
+    (void)live;
+    NSString *t = str(text, n);
+    bool there = view.open && panel.contentView == view && (panel.visible || test_board);
+    bool stay = there && !secret_view && ![t containsString:@"⌘V"];
+    view.text = t;
     nos_sign(0);
-    menu_close();
+    if (!stay) { menu_close(); view.open = NO; }
+    bubble(t);
     panel.sharingType = secret_view ? NSWindowSharingNone : NSWindowSharingReadOnly;
-    place(view, [view heightForWidth:620]);
-    [view setNeedsDisplay:YES];
+    place(view, view.arrange);
     if (!test_board) [panel orderFrontRegardless];
+}
+
+static void make_box(void) {
+    view = [[NosBox alloc] initWithFrame:NSMakeRect(0, 0, BOX_W, 100)];
+    view.text = view.said = @"";
+    view.top = 96;
+    view.pet = [[NosPet alloc] initWithFrame:NSMakeRect(4, 6, 104, 86)];
+    view.pet.click = EV_POKE;
+    [view addSubview:view.pet];
+    NSTextView *t = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 100, 20)];
+    t.editable = t.selectable = NO;
+    t.drawsBackground = NO;
+    t.textContainerInset = NSZeroSize;
+    t.textContainer.lineFragmentPadding = 0;
+    view.words = [NosRoll new];
+    view.words.drawsBackground = NO;
+    view.words.hasVerticalScroller = YES;
+    view.words.autohidesScrollers = YES;
+    view.words.verticalScroller = [NosScroll new];
+    view.words.documentView = t;
+    [view addSubview:view.words];
+    view.did = small_button(@"Done", view, @selector(didIt:), view);
+    view.later = small_button(@"Not now", view, @selector(notNow:), view);
+    menu = [[NosMenu alloc] initWithFrame:NSMakeRect(0, 0, BOX_W, LIST_H)];
+    view.list = [NosRoll new];
+    view.list.drawsBackground = NO;
+    view.list.hasVerticalScroller = YES;
+    view.list.autohidesScrollers = YES;
+    view.list.verticalScroller = [NosScroll new];
+    view.list.documentView = menu;
+    [view addSubview:view.list];
+    view.fade = [NosFade new];
+    view.fade.over = view.list;
+    [view addSubview:view.fade];
+    view.list.contentView.postsBoundsChangedNotifications = YES;
+    [NSNotificationCenter.defaultCenter addObserverForName:NSViewBoundsDidChangeNotification object:view.list.contentView queue:nil usingBlock:^(NSNotification *n) { (void)n; view.fade.needsDisplay = YES; }];
+    NSTextField *f = [NSTextField new];
+    f.font = [NSFont systemFontOfSize:20];
+    f.textColor = NSColor.whiteColor;
+    f.bordered = NO;
+    f.drawsBackground = NO;
+    f.focusRingType = NSFocusRingTypeNone;
+    f.usesSingleLineMode = YES;
+    f.cell.scrollable = YES;
+    f.automaticTextCompletionEnabled = NO;
+    f.delegate = menu;
+    menu.field = view.field = f;
+    hint(@"What do you need?");
+    [view addSubview:f];
+    NSButton *(^icon)(NSString *, NSString *, SEL, id) = ^(NSString *name, NSString *says, SEL does, id who) {
+        NSButton *b = [NSButton buttonWithImage:[[NSImage imageWithSystemSymbolName:name accessibilityDescription:says] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightRegular]] target:who action:does];
+        b.bordered = NO;
+        b.contentTintColor = [NSColor colorWithWhite:0.85 alpha:1];
+        b.toolTip = says;
+        b.refusesFirstResponder = YES;
+        [view addSubview:b];
+        return b;
+    };
+    view.mic = icon(@"mic", @"Talk. Click again when you are done.", @selector(talk:), menu);
+    view.clip = icon(@"paperclip", @"Add a file, or drop one here", @selector(attach:), view);
+    [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 }
 
 static void private_forget(void);
@@ -527,18 +770,109 @@ void nos_hide(void) {
     menu_close();
     private_forget();
     [panel orderOut:nil];
-    view.text = @"";
+    [view.pet leave];
+    view.open = NO;
+    view.text = view.said = @"";
     pthread_mutex_lock(&lock);
     words = @"";
     pthread_mutex_unlock(&lock);
     if (escRef) { UnregisterEventHotKey(escRef); escRef = NULL; }
 }
 
+// ---- the card: a nudge the person set, in the corner. It never takes the keyboard.
+
+@interface NosCard : NSView
+@property NosPet *pet;
+@property NSTextField *words;
+@property NSButton *did, *later;
+@end
+@implementation NosCard
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)didIt:(id)x { (void)x; post(EV_CARD_DID); }
+- (void)notNow:(id)x { (void)x; post(EV_CARD_LATER); }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    [[NSColor colorWithWhite:0.12 alpha:0.98] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:16 yRadius:16] fill];
+}
+@end
+
+static NSPanel *card_panel;
+static NosCard *card;
+static bool card_up;
+
+// Empty text takes it away. Shown again for the reply, with the pet's next pose and the buttons only when asked for.
+void nos_card(const uint8_t *text, size_t n) {
+    if (!n) {
+        if (!card_up) return;
+        card_up = false;
+        [card.pet leave];
+        [card_panel orderOut:nil];
+        return;
+    }
+    if (!card) {
+        card_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 356, 104) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                  backing:NSBackingStoreBuffered defer:NO];
+        card_panel.level = NSStatusWindowLevel;
+        card_panel.opaque = NO;
+        card_panel.backgroundColor = NSColor.clearColor;
+        card_panel.hidesOnDeactivate = NO;
+        card_panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        card = [[NosCard alloc] initWithFrame:NSMakeRect(0, 0, 356, 104)];
+        card.pet = [[NosPet alloc] initWithFrame:NSMakeRect(2, 10, 96, 84)];
+        [card addSubview:card.pet];
+        card.words = [NSTextField wrappingLabelWithString:@""];
+        card.words.font = [NSFont systemFontOfSize:15];
+        card.words.textColor = NSColor.whiteColor;
+        card.words.maximumNumberOfLines = 3;
+        [card addSubview:card.words];
+        card.did = small_button(@"Done", card, @selector(didIt:), card);
+        card.later = small_button(@"In 10 min", card, @selector(notNow:), card);
+        card_panel.contentView = card;
+    }
+    bool fresh = !card_up;
+    card_up = true;
+    card.words.stringValue = str(text, n);
+    card.did.hidden = card.later.hidden = !next_offer;
+    CGFloat h = MIN(60, ceil([card.words sizeThatFits:NSMakeSize(240, 100)].height)), all = h + (next_offer ? 28 : 0);
+    card.words.frame = NSMakeRect(102, (104 - all) / 2, 240, h);
+    [card.did setFrameOrigin:NSMakePoint(104, NSMaxY(card.words.frame) + 5)];
+    [card.later setFrameOrigin:NSMakePoint(NSMaxX(card.did.frame) + 4, NSMaxY(card.words.frame) + 5)];
+    [card.pet pose:next_pose ?: @"talk" comes:fresh];
+    next_pose = nil;
+    next_offer = false;
+    NSRect s = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
+    [card_panel setFrameOrigin:NSMakePoint(NSMaxX(s) - 372, NSMaxY(s) - 120)];
+    [card setNeedsDisplay:YES];
+    view.text = str(text, n);
+    if (!test_board) [card_panel orderFrontRegardless];
+}
+
 uint64_t nos_snapshot(const uint8_t *path, size_t n) {
-    NSView *v = panel.contentView;
+    NSView *v = card_panel && card_up ? card_panel.contentView : panel.contentView;
+    NosPet *pet = card_up ? card.pet : view.pet;
+    __block NSImage *drawn = nil;
+    if (pet.superview == v && pet.web) { // the web view draws elsewhere, so its picture is asked for and laid on top
+        NSDate *late = [NSDate dateWithTimeIntervalSinceNow:9], *settle = [NSDate dateWithTimeIntervalSinceNow:1.4];
+        while ((!pet.ready || settle.timeIntervalSinceNow > 0) && late.timeIntervalSinceNow > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        WKSnapshotConfiguration *c = [WKSnapshotConfiguration new];
+        c.afterScreenUpdates = NO;
+        __block bool done = false;
+        [pet.web takeSnapshotWithConfiguration:c completionHandler:^(NSImage *i, NSError *e) { (void)e; drawn = i; done = true; }];
+        while (!done && late.timeIntervalSinceNow > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
     NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
     if (!rep) return 1;
     [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+    if (drawn) {
+        NSGraphicsContext *g = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = g;
+        NSRect f = pet.frame;
+        [drawn drawInRect:NSMakeRect(f.origin.x, v.bounds.size.height - NSMaxY(f), f.size.width, f.size.height)];
+        [NSGraphicsContext restoreGraphicsState];
+    }
     if (sign.state) { // the picture shows both windows as they sit on screen
         NSBitmapImageRep *top = [sign bitmapImageRepForCachingDisplayInRect:sign.bounds];
         [sign cacheDisplayInRect:sign.bounds toBitmapImageRep:top];
@@ -556,11 +890,21 @@ uint64_t nos_snapshot(const uint8_t *path, size_t n) {
 
 // ---- keys and events
 
+// Clicked elsewhere: the box goes. But a press may be the start of dragging a file here, so it waits for the letting go.
+static void left_box(void) {
+    if (NSEvent.pressedMouseButtons & 1) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (panel.typing && !panel.isKeyWindow) left_box(); });
+        return;
+    }
+    if (!dropped) post(EV_ESC);
+}
+
 static OSStatus on_key(EventHandlerCallRef next, EventRef e, void *ctx) {
     (void)next; (void)ctx;
     EventHotKeyID ident;
     if (GetEventParameter(e, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof ident, NULL, &ident) != noErr) return noErr;
     bool down = GetEventKind(e) == kEventHotKeyPressed;
+    if (ident.id == 1 || ident.id == 3) { if (down) key_down_at = GetEventTime(e); else key_up_at = GetEventTime(e); }
     if (ident.id == 1) post(down ? EV_DOWN : EV_UP);
     if (ident.id == 2 && down) post(EV_ESC);
     if (ident.id >= 4 && down) post(EV_SHORTCUT + (int)ident.id - 4);
@@ -570,11 +914,13 @@ static OSStatus on_key(EventHandlerCallRef next, EventRef e, void *ctx) {
 
 static void wipe_copy(void);
 // The icon in the menu bar: the way in when a shortcut is taken, and the way out.
-@interface NosBar : NSObject
+@interface NosBar : NSObject <NSApplicationDelegate>
 @end
 @implementation NosBar
 - (void)open:(id)x { (void)x; post(EV_OPEN); }
 - (void)help:(id)x { (void)x; post(EV_HELP); }
+// Opened again from Finder, Spotlight or the Dock.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)v { (void)a; (void)v; post(EV_OPEN); return NO; }
 - (void)login:(NSMenuItem *)x {
     SMAppService *me = SMAppService.mainAppService;
     if (me.status == SMAppServiceStatusEnabled) [me unregisterAndReturnError:nil]; else [me registerAndReturnError:nil];
@@ -587,6 +933,7 @@ static void menu_bar(void) {
     static NSStatusItem *item;
     static NosBar *bar;
     bar = [NosBar new];
+    NSApp.delegate = bar;
     item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     item.button.image = [NSImage imageWithSystemSymbolName:@"capsule.fill" accessibilityDescription:@"NudgeOS"];
     NSMenu *m = [NSMenu new];
@@ -615,12 +962,11 @@ uint64_t nos_start(void) {
     panel.ignoresMouseEvents = YES;
     panel.hidesOnDeactivate = NO;
     panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-    view = [NosView new];
-    view.text = @"";
+    make_box();
     panel.contentView = view;
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:panel queue:nil usingBlock:^(NSNotification *n) {
             (void)n;
-            if (panel.typing) post(EV_ESC); // clicked elsewhere
+            if (panel.typing && !picking) left_box();
         }];
     EventTypeSpec kinds[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
     InstallApplicationEventHandler(on_key, 2, kinds, NULL, NULL);
@@ -795,6 +1141,7 @@ uint64_t nos_chosen(uint8_t *out, size_t cap, uint64_t *row) {
     *row = picked_row;
     uint64_t n = give(picked, out, cap);
     picked = @"";
+    menu.field.stringValue = @""; // it is on its way; what is typed from here on is new
     return n;
 }
 
@@ -1313,11 +1660,81 @@ uint64_t nos_write_file(const uint8_t *path, size_t pn, const uint8_t *text, siz
     return ok ? 0 : 1;
 }
 
+// Minutes since 1 January 1970 on this Mac's clock.
+int64_t nos_minute(void) {
+    time_t now = time(NULL);
+    struct tm t;
+    localtime_r(&now, &t);
+    return ((int64_t)now + t.tm_gmtoff) / 60;
+}
+
 int64_t nos_today(void) {
     time_t now = time(NULL);
     struct tm t;
     localtime_r(&now, &t);
     return ((int64_t)now + t.tm_gmtoff) / 86400;
+}
+
+// ---- an added file
+
+// The words of a dropped or picked file, read on this Mac: text files, PDFs, and pictures with writing in them.
+// The first line is its name. 0 done, 1 nothing picked, 2 no words in it, 3 too big, 4 done but only the first part.
+uint64_t nos_attached(uint8_t *out, size_t cap, uint64_t *size) {
+    *size = 0;
+    NSString *path = dropped;
+    dropped = nil;
+    if (!path && test_board) path = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_FILE"];
+    if (!path && !test_board) {
+        NSOpenPanel *p = [NSOpenPanel openPanel];
+        p.message = @"Pick a text file, a PDF or a picture. It is read on this Mac.";
+        p.level = NSStatusWindowLevel + 1;
+        picking = true;
+        NSRunningApplication *before = NSWorkspace.sharedWorkspace.frontmostApplication;
+        [NSApp activateIgnoringOtherApps:YES];
+        path = [p runModal] == NSModalResponseOK ? p.URL.path : nil;
+        // Back to the app they came from, so a later ⌘V lands there.
+        if (before && before.processIdentifier != getpid()) [before activateWithOptions:0];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 600 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            picking = false;
+            if (panel.typing && !panel.isKeyWindow) [panel makeKeyAndOrderFront:nil];
+        });
+    }
+    if (!path) return 1;
+    path = path.stringByResolvingSymlinksInPath;
+    NSDictionary *is = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    if (![is[NSFileType] isEqual:NSFileTypeRegular]) return 2;
+    if ([is[NSFileSize] unsignedLongLongValue] > 40 << 20) return 3;
+    NSString *kind = path.pathExtension.lowercaseString, *text = nil;
+    if ([kind isEqual:@"pdf"]) {
+        PDFDocument *d = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:path]];
+        NSMutableString *all = [NSMutableString new];
+        for (NSUInteger i = 0; i < d.pageCount && all.length < 20000; i++) [all appendFormat:@"%@\n", [d pageAtIndex:i].string ?: @""];
+        text = all;
+    } else if ([@[@"png", @"jpg", @"jpeg", @"heic", @"tiff", @"gif", @"webp", @"bmp"] containsObject:kind]) {
+        VNRecognizeTextRequest *r = [VNRecognizeTextRequest new];
+        [[[VNImageRequestHandler alloc] initWithURL:[NSURL fileURLWithPath:path] options:@{}] performRequests:@[r] error:nil];
+        NSMutableArray *lines = [NSMutableArray new];
+        for (VNRecognizedTextObservation *o in r.results) { NSString *l = [o topCandidates:1].firstObject.string; if (l) [lines addObject:l]; }
+        text = [lines componentsJoinedByString:@"\n"];
+    } else {
+        NSData *d = [NSData dataWithContentsOfFile:path];
+        const uint8_t *b = d.bytes;
+        bool wide = d.length > 1 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF));
+        text = !d ? nil : wide ? [[NSString alloc] initWithData:d encoding:NSUTF16StringEncoding] : [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (!text && d && !memchr(d.bytes, 0, d.length)) text = [[NSString alloc] initWithData:d encoding:NSWindowsCP1252StringEncoding];
+        if ([text rangeOfString:@"\0"].length) text = nil;
+    }
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!text.length) return 2;
+    NSString *name = [[path.lastPathComponent componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
+    // The most that fits in one question, counted in bytes: Hindi letters take three each.
+    bool cut = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 5000;
+    if (cut) {
+        static uint8_t part[5000];
+        text = [[NSString alloc] initWithBytes:part length:give(text, part, sizeof part) encoding:NSUTF8StringEncoding];
+    }
+    *size = give([NSString stringWithFormat:@"%@\n%@", name, text], out, cap);
+    return cut ? 4 : 0;
 }
 
 // ---- copied text

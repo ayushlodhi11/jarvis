@@ -90,7 +90,12 @@ pub fn step(mut s: Session, ev: Event, now_ms: u64) -> Act {
                 enter(mut s, Phase.Menu, now_ms)
                 return if ev == Event.DictateDown { Act.ShowEngineFailed } else { Act.ShowMenu }
             }
-            if !s.ready { return Act.ShowLoading }
+            if !s.ready {
+                // Typing works before the speech model is loaded.
+                if ev == Event.DictateDown || s.phase == Phase.Working { return Act.ShowLoading }
+                enter(mut s, Phase.Menu, now_ms)
+                return Act.ShowMenu
+            }
             if s.phase == Phase.Listening || s.phase == Phase.Thinking { return Act.Nothing }
             s.from_menu = s.phase == Phase.Menu
             s.dictate = ev == Event.DictateDown
@@ -144,7 +149,8 @@ pub fn step(mut s: Session, ev: Event, now_ms: u64) -> Act {
         }
         .TextFailed => {
             if s.phase != Phase.Thinking { return Act.Nothing }
-            enter(mut s, Phase.Showing, now_ms)
+            // The menu stays, so nobody has to press the keys again.
+            enter(mut s, if s.dictate { Phase.Showing } else { Phase.Menu }, now_ms)
             Act.ShowNothingHeard
         }
         .Tick => {

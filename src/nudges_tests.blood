@@ -1,0 +1,141 @@
+namespace nudgeos
+
+priv fn asked(heard: str) -> str {
+    match nudge_ask(heard) { .Some(a) => bare("${a.tag} ${a.rule} ${a.text}"), .None => "" }
+}
+
+test "a nudge is set in plain words" {
+    assert asked("Every 3 hours ask me for water.") == "water every 180"
+    assert asked("every morning ask me to meditate") == "calm at 420"
+    assert asked("Remind me to drink water every hour") == "water every 60"
+    assert asked("take a break every 45 minutes") == "break every 45"
+    assert asked("stretch every half hour") == "move every 30"
+    assert asked("remind me to move every two hours") == "move every 120"
+    assert asked("meditate every day at 7:30 am") == "calm at 450"
+    assert asked("meditate daily at 7am") == "calm at 420"
+    assert asked("run every evening at 6") == "fitness at 1080"
+    assert asked("run every day at 5") == "fitness at 1020"
+    assert asked("meditate every day at 12 am") == "calm at 0"
+    assert asked("Stop water nudges") == "water off" && asked("turn off the break reminder") == "break off"
+}
+
+test "own words can be a nudge too" {
+    assert asked("nudge me to take my vitamins every day at 9") == "Health at 540 Take my vitamins"
+    assert asked("Nudge me to stop scrolling every hour") == "Health every 60 Stop scrolling"
+    assert asked("every evening nudge me to pack my gym bag") == "Health at 1110 Pack my gym bag"
+    assert asked("every 3 hours ask me to take my vitamins") == "Health every 180 Take my vitamins"
+    assert asked("ask me about my knee every evening") == "Health at 1110 My knee"
+    assert asked("nudge me to call every client every day at 4") == "Health at 960 Call every client"
+    assert asked("nudge me to take my vitamins") == "" && asked("nudge me to every hour") == "" && asked("nudge me") == ""
+}
+
+test "nights, halves, and a day without a time" {
+    assert asked("every night at 12 ask me to meditate") == "calm at 0" && asked("meditate every night at 1") == "calm at 60" && asked("meditate every night at 10") == "calm at 1320"
+    assert asked("nudge me for water every hour and a half") == "water every 90" && asked("water every two and a half hours") == "water every 150"
+    assert asked("remind me to take my vitamins every day at 9") == "Health at 540 Take my vitamins"
+    assert asked("nudge me every 20 minutes to look away") == "Health every 20 Look away"
+    assert asked("drink water every day") == "water" && asked("remind me to call mum every day") == "Health  Call mum"
+    assert asked("remind me to call mum tomorrow") == "" && asked("remind me to pay the everyday bill") == ""
+}
+
+test "stop is only about a nudge when it says so" {
+    assert asked("stop the run") == "" && asked("stop for a break") == "" && asked("turn the water off") == "" && asked("stop nudging me about water") == "water off"
+}
+
+test "late past midnight, and after a wrong clock" {
+    let day: i64 = 20820 * 1440
+    let night: Vec<Nudge> = [new_nudge("calm", "at 1380", "", day + 600)]
+    assert due(night, 0, day + 1440 + 10) == 0 && due(night, 0, day + 1440 + 200) == -1
+    assert due([Nudge { tag: "calm", rule: "at 540", last: day + 90000 }], 0, day + 545) == 0
+}
+
+test "a time typed in the box" {
+    assert rule_from("every 2 hours") == "every 120" && rule_from("9 pm") == "at 1260" && rule_from("at 7:15") == "at 435" && rule_from("Every morning") == "at 420"
+    assert rule_from("soon") == "" && rule_from("") == "" && rule_from("off") == "" && rule_from("water every hour") == ""
+}
+
+test "the list is kept, and a damaged one is left alone" {
+    let all: Vec<Nudge> = [new_nudge("water", "every 180", "", 5), new_nudge("my\tvitamins", "at 540", "take two\nwith food", 6), new_nudge("", "every 60", "", 7)]
+    assert all[0].tag == "water" && all[1].tag == "My vitamins" && all[1].text == "Take two with food" && all[2].tag == "Health"
+    assert nudge_row(all[0]) == "Water" && nudge_row(all[1]) == "My vitamins: Take two with food"
+    let file = write_nudges(all)
+    match read_nudges(file) { .Some(back) => assert write_nudges(back) == file && back.len() == 3, .None => assert false }
+    match read_nudges("") { .Some(back) => assert back.len() == 0, .None => assert false }
+    for bad in ["water\tevery 180\ton\t5", "water\tsoon\ton\t5\t", "\tevery 60\ton\t5\t", "water\tat 1500\ton\t5\t", "x"] { assert read_nudges(bad).is_none() }
+    // Long words are cut at a space.
+    assert new_nudge("a", "every 60", "one two three four five six seven eight nine ten one two three four five six seven eight nine ten", 0).text.len() <= 90
+}
+
+test "other words are not taken for a nudge" {
+    for s in ["every morning send the water bill", "drink water", "remind me to drink water at 5", "remind me to drink water in 3 hours",
+              "add a task, drink water every morning", "how often should i drink water every day", "water every 5 minutes", "water every 40 hours",
+              "meditate and drink water every hour", "meditate every monday", "water every 25:00", "meditate every day at 7:5", "every 3 hours", "stop", "",
+              "run every day at 13 pm", "water every 3 3 hours"] { assert asked(s) == "" }
+}
+
+test "the time is said back" {
+    assert rule_words("every 60") == "every hour" && rule_words("every 180") == "every 3 hours" && rule_words("every 90") == "every 90 minutes"
+    assert rule_words("at 450") == "every day at 7:30 AM" && rule_words("at 0") == "every day at 12:00 AM" && rule_words("at 720") == "every day at 12:00 PM"
+    assert rule_words("off") == "" && rule_words("") == "" && rule_words("at 1440") == ""
+}
+
+priv fn due(all: Vec<Nudge>, shown: i64, now: i64) -> i64 {
+    match nudge_now(all, shown, now, true) { .Some(i) => i.to_i64(), .None => -1 }
+}
+
+test "a nudge comes when it is time, once" {
+    let day: i64 = 20000 * 1440
+    assert due([], 0, day + 600) == -1
+    let water: Vec<Nudge> = [new_nudge("water", "every 180", "", day + 600)]
+    assert due(water, 0, day + 600) == -1 && due(water, 0, day + 779) == -1 && due(water, 0, day + 780) == 0
+    assert nudge_now(water, 0, day + 780, false).is_none()
+    // Never at night; the next day it starts at 8.
+    assert due(water, 0, day + 1260) == -1 && due(water, 0, day + 1440 + 479) == -1 && due(water, 0, day + 1440 + 480) == 0
+    // A clock that ran ahead does not silence it.
+    assert due(water, day + 900, day - 14400 + 600) == 0
+    // A time of the day: late for a Mac that slept, but not in the evening. Once a day.
+    let calm: Vec<Nudge> = [new_nudge("calm", "at 420", "", day + 500)]
+    assert due(calm, 0, day + 500) == -1 && due(calm, 0, day + 1440 + 419) == -1 && due(calm, 0, day + 1440 + 420) == 0
+    assert due(calm, 0, day + 1440 + 659) == 0 && due(calm, 0, day + 1440 + 660) == -1
+    assert due([new_nudge("calm", "at 420", "", day + 1440 + 420)], 0, day + 1440 + 500) == -1
+    // Paused.
+    assert due([Nudge { tag: "water", rule: "every 60", on: false }], 0, day + 600) == -1
+}
+
+test "many nudges at once come one by one" {
+    let day: i64 = 20000 * 1440
+    let all: Vec<Nudge> = [new_nudge("water", "every 60", "", day + 400), new_nudge("Vitamins", "every 60", "Two", day + 300), new_nudge("calm", "at 480", "", day), new_nudge("water", "at 480", "", day)]
+    let shown: i64 = 0
+    let order = ""
+    for m in 480..530 {
+        let i = due(all, shown, day + m.to_i64())
+        if i < 0 { continue }
+        order.push("${i}@${m} ")
+        shown = day + m.to_i64()
+        let next: Vec<Nudge> = Vec.new()
+        for k in 0..all.len() { next.push(Nudge { tag: all[k].tag.clone(), rule: all[k].rule.clone(), last: if k.to_i64() == i { shown } else { all[k].last } }) }
+        all = next
+    }
+    assert order == "2@480 3@490 1@500 0@510 "
+}
+
+test "the pet goes by what is usual, then the sitting, then the time of day" {
+    let day: i64 = 20000 * 1440
+    assert pet_topic("", day + 420, 0, false)[0] == "calm" && pet_topic("", day + 600, 0, false)[0] == "water"
+    assert pet_topic("", day + 840, 0, false)[0] == "move" && pet_topic("", day + 1080, 0, true)[0] == "fitness"
+    assert pet_topic("", day + 1080, 0, false)[0] == "quiet" && pet_topic("", day + 1380, 0, true)[0] == "quiet" && pet_topic("", day + 60, 0, true)[0] == "quiet"
+    assert pet_topic("", day + 600, 95, false)[0] == "break"
+    let log = ""
+    for d in 1..4 { log = with_habit(log, "calm", day - d.to_i64() * 1440 + 830) }
+    let t = pet_topic(log, day + 840, 95, false)
+    assert t[0] == "calm" && t[1] == "usual"
+    // Another time of the day, done today already, or only twice: not "usual".
+    assert pet_topic(log, day + 600, 0, false)[0] == "water"
+    assert pet_topic(with_habit(log, "calm", day + 800), day + 840, 0, false)[0] == "move"
+    assert pet_topic(with_habit(with_habit("", "calm", day - 610), "calm", day - 2050), day + 840, 0, false)[1] == ""
+    // Just did it: no asking again.
+    assert pet_topic(with_habit("", "water", day + 590), day + 600, 0, false)[0] == "quiet"
+    assert pet_topic(with_habit("", "move", day + 590), day + 600, 95, false)[0] == "water"
+    // Only the last month is kept.
+    assert !with_habit("water\t100\n", "calm", day).contains("water")
+}

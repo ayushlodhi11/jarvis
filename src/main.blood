@@ -12,6 +12,21 @@ extern service Mac {
     fn text(mut out: [u8]) -> u64 = "nos_text"
     fn show(text: [u8], live: u64) = "nos_show"
     fn hide() = "nos_hide"
+    /// How long the keys were really down, by the time stamps of the presses.
+    fn held() -> u64 = "nos_held"
+    /// 1 while the menu is open and has the keyboard.
+    fn open() -> u64 = "nos_open"
+    /// Which pet, how it acts with the next words (and if they get the two buttons), new words over the same list,
+    /// what the empty typing line says, and the small card in the corner. Empty text takes the card away.
+    fn pet(kind: [u8]) = "nos_pet"
+    fn pose(name: [u8], offer: u64) = "nos_pose"
+    fn bubble(text: [u8]) = "nos_bubble"
+    fn hint(text: [u8]) = "nos_hint"
+    fn card(text: [u8]) = "nos_card"
+    /// The words of a dropped file, or of one picked now. 0 done, 1 none, 2 no words in it, 3 too big.
+    fn attached(mut out: [u8], mut size: u64) -> u64 = "nos_attached"
+    /// Minutes since 1 January 1970, on this Mac's clock.
+    fn minute() -> i64 = "nos_minute"
     fn shown(mut out: [u8]) -> u64 = "nos_shown"
     fn snapshot(path: [u8]) -> u64 = "nos_snapshot"
     fn stop() = "nos_stop"
@@ -203,6 +218,35 @@ priv struct App {
     report: str = ""
     facts: str = ""
     nudge_checked_ms: u64 = 0
+    /// The question the box asks now: "tag", "words", "when", "name" or "file". Then `base` holds its rows.
+    form: str = ""
+    base: Vec<MenuRow> = Vec.new()
+    /// The nudge being made or changed, its place in the list (-1 for a new one), and removed ones.
+    draft: Nudge = Nudge {}
+    edit: i64 = -1
+    gone: Vec<Nudge> = Vec.new()
+    /// What the pet brought up, and until when it keeps quiet after "Not now".
+    topic: str = ""
+    hush_until: i64 = 0
+    /// Since when somebody sits here, and when they were last seen.
+    seat_ms: u64 = 0
+    seen_ms: u64 = 0
+    /// The card in the corner, when it goes, and when it comes again.
+    card: Nudge = Nudge {}
+    card_until: u64 = 0
+    card_open: bool = false
+    card_again: u64 = 0
+    /// Work that shows nothing: the daily look at the fitness.
+    quiet: bool = false
+    fit_tries: u64 = 0
+    fit_next_ms: u64 = 0
+    file_name: str = ""
+    file_text: str = ""
+    file_cut: bool = false
+    /// An answer just came, so "Copy the answer" goes on top.
+    answered: bool = false
+    /// The last card nobody clicked, for when the box opens next.
+    missed: Vec<Nudge> = Vec.new()
     /// What to do once the finger opened the lock. Emptied right after.
     /// The answer goes back where the text was selected.
     in_place: bool = false
@@ -558,6 +602,7 @@ priv fn run_tool(mut a: App, job: Job, name: str, args: Vec<str>, input: str, fo
     let f = std.bytes.of_str(folder)
     if Mac.tool(n.view_of(), g.view_of(), t.view_of(), f.view_of()) != 0 { return false }
     a.job = job
+    a.quiet = false
     work_started(mut a.s, Mac.now_ms())
     true
 }
@@ -658,6 +703,7 @@ priv fn next_choice(mut a: App, news: str) needs { Mac } {
 
 /// An own file is tried before it is kept.
 priv fn add_model(mut a: App, key: str) needs { Mac } {
+    Mac.hide()
     let path = picked(3)
     try_model(mut a, key, path)
 }
@@ -1317,30 +1363,544 @@ priv fn private_step(mut a: App, w: PrivateAsk, mut list: Vec<Secret>) needs { M
     }
 }
 
+priv fn fitness_args() -> Vec<str> {
+    ["-p", "--model", "haiku", "--tools", "", "--allowedTools", "mcp__gorun__list_my_memberships,mcp__gorun__get_challenge,mcp__claude_ai_Strava__list_activities", "--permission-mode", "dontAsk", "--mcp-config", "{\"mcpServers\":{\"gorun\":{\"type\":\"http\",\"url\":\"https://go-run.pages.dev/mcp\",\"oauth\":{\"scopes\":\"challenges:read membership:read\"}}}}", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--verbose", "--output-format", "stream-json"]
+}
+
 /// Claude only fetches, with tools that can only read. The numbers are counted in fitness.blood.
 priv fn fitness(mut a: App) needs { Mac } {
     say("Reading GoRun and Strava…", false)
-    let args: Vec<str> = ["-p", "--model", "haiku", "--tools", "", "--allowedTools", "mcp__gorun__list_my_memberships,mcp__gorun__get_challenge,mcp__claude_ai_Strava__list_activities", "--permission-mode", "dontAsk", "--mcp-config", "{\"mcpServers\":{\"gorun\":{\"type\":\"http\",\"url\":\"https://go-run.pages.dev/mcp\",\"oauth\":{\"scopes\":\"challenges:read membership:read\"}}}}", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--verbose", "--output-format", "stream-json"]
-    if !run_tool(mut a, Job.Fitness, "claude", args, fitness_question(iso_day(Mac.today()), iso_day(Mac.today() - 29)), "") { say("My fitness reads GoRun and Strava through Claude Code, which is not installed on this Mac.", false) }
+    if !run_tool(mut a, Job.Fitness, "claude", fitness_args(), fitness_question(iso_day(Mac.today()), iso_day(Mac.today() - 29)), "") { say("My fitness reads GoRun and Strava through Claude Code, which is not installed on this Mac.", false) }
 }
 
-priv fn show_nudge(mut a: App) needs { Mac } {
-    let text = nudge_line(Mac.today())
-    let tasks = tasks_now(a) ?? Vec.new()
-    let order = open_order(tasks)
-    if order.len() > 0 { text.push("\n\nThen: ${task_line(tasks[order[0]], Mac.today())}") }
-    if setting(settings(a), "fitness") == "on" { text.push("\n\nSay \"my fitness\" to see what is left today.") }
-    say(text, false)
-    time_to_read(mut a.s, 200)
+// ---- health nudges and the pet
+
+priv const NUDGES_BROKEN: str = "I could not read or write nudges.txt, so I changed nothing."
+
+/// The file is damaged. It is never written over; a fresh list starts beside it.
+priv fn nudges_broken(mut a: App) needs { Mac } {
+    pose("oops", false)
+    choices(mut a, "I cannot read your nudges: nudges.txt is damaged. I changed nothing.", [MenuRow { name: "Start a new list", hint: "keeps the old file as nudges.txt.damaged", run: "=h fresh" }, MenuRow { name: "Back", run: "=h main" }], "", "What do you need?")
 }
 
+priv fn nudges_now(a: App) -> Option<Vec<Nudge>> needs { Mac } {
+    match load(path_of(a, "nudges.txt")) {
+        .Some(text) => read_nudges(text)
+        .None => .None
+    }
+}
+
+priv fn pose(name: str, offer: bool) needs { Mac } {
+    let p = std.bytes.of_str(name)
+    Mac.pose(p.view_of(), if offer { 1 } else { 0 })
+}
+
+priv fn hint(text: str) needs { Mac } {
+    let t = std.bytes.of_str(text)
+    Mac.hint(t.view_of())
+}
+
+priv fn pet_kind(a: App) -> str needs { Mac } {
+    let k = pet_named(setting(settings(a), "pet"))
+    if k.len() > 0 { k } else { "Cat" }
+}
+
+priv fn pet_name(a: App, kind: str) -> str needs { Mac } {
+    let own = setting(settings(a), "pet name ${kind}")
+    if own.len() > 0 { return own }
+    for p in PETS { if p[0] == kind { return p[1].clone() } }
+    ""
+}
+
+priv fn wake_pet(a: App) needs { Mac } {
+    let k = std.bytes.of_str(pet_kind(a))
+    Mac.pet(k.view_of())
+}
+
+/// A question with rows to pick from. What is typed instead goes to `form`, or searches the menu when that is "".
+priv fn choices(mut a: App, title: str, rows: Vec<MenuRow>, form: str, placeholder: str) needs { Mac } {
+    let all: Vec<MenuRow> = Vec.new()
+    for r in rows { all.push(r.clone()) }
+    a.rows = all.clone()
+    a.base = all
+    a.typed = ""
+    a.said = ""
+    a.form = form.clone()
+    put_menu(a, title, "", 1)
+    hint(placeholder)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+priv fn open_health(mut a: App, title: str) needs { Mac } {
+    let all = match nudges_now(a) {
+        .Some(v) => v
+        .None => {
+            nudges_broken(mut a)
+            return
+        }
+    }
+    let rows: Vec<MenuRow> = [MenuRow { name: "Add a nudge", hint: "as many as you like", run: "=h add" }]
+    for i in 0..all.len() { rows.push(MenuRow { name: nudge_row(all[i]), hint: if all[i].on { rule_words(all[i].rule) } else { "paused" }, run: "=h open ${i}" }) }
+    if a.gone.len() > 0 { rows.push(MenuRow { name: "Put back: ${nudge_row(a.gone[a.gone.len() - 1])}", run: "=h restore" }) }
+    if setting(settings(a), "fitness") == "on" { rows.push(MenuRow { name: "Daily fitness check", hint: if setting(settings(a), "fitness daily") == "off" { "off" } else { "on, asks Claude once a day" }, run: "=h daily" }) }
+    let quiet = setting(settings(a), "nudge") == "off"
+    if all.len() > 0 || quiet { rows.push(MenuRow { name: if quiet { "Turn nudges on" } else { "Turn all nudges off" }, run: "=h all" }) }
+    rows.push(MenuRow { name: "Back", run: "=h main" })
+    let words = if title.len() > 0 { title.clone() } else if quiet { "All nudges are off right now." } else if all.len() == 0 { "No nudges yet. What should I look after?" } else { "Your health nudges. Pick one to change it." }
+    choices(mut a, words, rows, "", "Or type: water every 3 hours")
+}
+
+priv fn save_nudges(mut a: App, all: Vec<Nudge>, news: str) -> bool needs { Mac } {
+    if !save(path_of(a, "nudges.txt"), write_nudges(all)) {
+        say(NUDGES_BROKEN, false)
+        return false
+    }
+    if news.len() > 0 { open_health(mut a, news) }
+    true
+}
+
+/// A new nudge, or "off" to stop every one with that tag.
+priv fn set_nudge(mut a: App, n: Nudge) needs { Mac } {
+    let all = match nudges_now(a) {
+        .Some(v) => v
+        .None => {
+            nudges_broken(mut a)
+            return
+        }
+    }
+    let name = nudge_name(n.tag)
+    if n.rule.len() == 0 {
+        // Everything is known but the time.
+        a.edit = -1
+        a.draft = n.clone()
+        ask_when(mut a)
+        return
+    }
+    if n.rule == "off" {
+        let hit = false
+        for i in 0..all.len() {
+            if all[i].tag == n.tag {
+                all[i].on = false
+                hit = true
+            }
+        }
+        if !hit {
+            open_health(mut a, "There is no ${name} nudge to stop.")
+            return
+        }
+        let _ = save_nudges(mut a, all, "Paused. No more ${name} nudges.")
+        return
+    }
+    let again = false
+    for i in 0..all.len() {
+        if again || all[i].tag != n.tag || all[i].text != n.text { continue }
+        if all[i].on && all[i].rule == n.rule {
+            open_health(mut a, "You already have that one.")
+            return
+        }
+        // A paused one of the same kind starts again, so the list does not fill with copies.
+        if !all[i].on {
+            all[i] = Nudge { tag: n.tag.clone(), rule: n.rule.clone(), text: n.text.clone(), last: Mac.minute() }
+            again = true
+        }
+    }
+    if !again { all.push(Nudge { tag: n.tag.clone(), rule: n.rule.clone(), text: n.text.clone(), last: Mac.minute() }) }
+    // Whoever sets one wants to get it.
+    if setting(settings(a), "nudge") == "off" { let _ = set(a, "nudge", "on") }
+    pose("yay", false)
+    let _ = save_nudges(mut a, all, "Done! ${nudge_row(n)}, ${rule_words(n.rule)}.")
+}
+
+priv fn ask_tag(mut a: App) needs { Mac } {
+    let rows: Vec<MenuRow> = Vec.new()
+    for k in NUDGE_KINDS { rows.push(MenuRow { name: nudge_name(k), run: "=h tag ${k}" }) }
+    rows.push(MenuRow { name: "Back", run: "=h list" })
+    choices(mut a, "What should I nudge you about? Pick one, or type your own tag.", rows, "tag", "Your own tag, like Vitamins")
+}
+
+priv fn ask_words(mut a: App) needs { Mac } {
+    let ready = pet_line(a.draft.tag, 0).len() > 0 || a.draft.tag == "fitness"
+    let rows: Vec<MenuRow> = [MenuRow { name: if ready { "Use ${pet_name(a, pet_kind(a))}'s own words" } else { "Just say \"${a.draft.tag}\"" }, hint: "↩", run: "=h own" }, MenuRow { name: "Back", run: "=h list" }]
+    choices(mut a, if ready { "I have lines for this. Or type what I should say." } else { "What should I say about ${a.draft.tag}?" }, rows, "words", "What should I say?")
+}
+
+priv fn ask_when(mut a: App) needs { Mac } {
+    let rows: Vec<MenuRow> = Vec.new()
+    for r in ["every 60", "every 120", "every 180", "at 420", "at 780", "at 1080", "at 1260"] { rows.push(MenuRow { name: capital(rule_words(r)), run: "=h when ${r}" }) }
+    rows.push(MenuRow { name: "Back", run: "=h list" })
+    choices(mut a, "How often? Pick one, or type a time.", rows, "when", "every 45 minutes, or 9 pm")
+}
+
+/// The words or the time are in: the next question, or done.
+priv fn next_step(mut a: App, rule: str) needs { Mac } {
+    if a.edit < 0 {
+        if rule.len() == 0 {
+            ask_when(mut a)
+            return
+        }
+        let made = new_nudge(a.draft.tag, rule, a.draft.text, 0)
+        set_nudge(mut a, made)
+        return
+    }
+    let all = nudges_now(a) ?? Vec.new()
+    let i = a.edit.to_u64()
+    if i >= all.len() {
+        open_health(mut a, "")
+        return
+    }
+    let fresh = new_nudge(all[i].tag, if rule.len() > 0 { rule } else { all[i].rule }, if rule.len() > 0 { all[i].text } else { a.draft.text }, Mac.minute())
+    all[i] = fresh.clone()
+    let _ = save_nudges(mut a, all, "Changed. ${nudge_row(fresh)}, ${rule_words(fresh.rule)}.")
+}
+
+/// What was typed or said while a question was open.
+priv fn form_typed(mut a: App, words: str) needs { Mac } {
+    let form = a.form.clone()
+    a.form = ""
+    if form == "tag" {
+        // A whole nudge typed here is fine too.
+        match nudge_ask(words) {
+            .Some(n) => {
+                set_nudge(mut a, n)
+                return
+            }
+            .None => ()
+        }
+        a.draft = new_nudge(words, "every 60", "", 0)
+        ask_words(mut a)
+    } else if form == "words" {
+        a.draft.text = words.clone()
+        next_step(mut a, "")
+    } else if form == "when" {
+        let rule = rule_from(words)
+        if rule.len() == 0 {
+            pose("oops", false)
+            ask_when(mut a)
+            hint("Like: every 2 hours, or 9 pm")
+            return
+        }
+        next_step(mut a, rule)
+    } else if form == "name" {
+        name_pet(mut a, words)
+    } else if form == "file" {
+        if care(a.file_text) == Care.Nobody {
+            pose("oops", false)
+            file_rows(mut a, "${a.file_name} has something private in it, like a password or an ID, so I asked nobody. You can still copy its text.")
+            return
+        }
+        let q = "${words}\n\nThe file ${a.file_name}:\n${a.file_text}"
+        let _ = obey(mut a, Ask.Question("", q))
+    }
+}
+
+/// The rows while something is typed into a question.
+priv fn form_rows(a: App, words: str) -> Vec<MenuRow> needs { Mac } {
+    if words.trim().len() == 0 { return a.base.clone() }
+    let w = words.trim()
+    let name = if a.form == "when" {
+        let rule = rule_from(w)
+        if rule.len() > 0 { capital(rule_words(rule)) } else { "A time, like: every 2 hours, or 9 pm" }
+    } else if a.form == "file" {
+        "Ask about ${a.file_name}: ${w}"
+    } else if a.form == "name" {
+        "Call my pet ${w}"
+    } else {
+        "Use \"${w}\""
+    }
+    [MenuRow { name: name, hint: if a.form == "file" { ask_who(a) } else { "↩" }, run: "=form" }]
+}
+
+priv fn open_pets(mut a: App, title: str) needs { Mac } {
+    let now = pet_kind(a)
+    let rows: Vec<MenuRow> = Vec.new()
+    for p in PETS { rows.push(MenuRow { name: p[0].clone(), hint: if p[0] == now { "${pet_name(a, p[0])}, here now" } else { pet_name(a, p[0]) }, run: "=h pet ${p[0]}" }) }
+    rows.push(MenuRow { name: "Back", run: "=h main" })
+    choices(mut a, if title.len() > 0 { title } else { "Who do you want here? Type to give ${pet_name(a, now)} a new name." }, rows, "name", "A new name for ${pet_name(a, now)}")
+}
+
+priv fn name_pet(mut a: App, said: str) needs { Mac } {
+    let name = new_nudge(said, "every 60", "", 0).tag
+    if !set(a, "pet name ${pet_kind(a)}", name) {
+        say("I could not save that.", false)
+        return
+    }
+    pose("yay", false)
+    open_pets(mut a, "I am ${name} now! I like it.")
+}
+
+/// The rows of the health and pet screens.
+priv fn health_run(mut a: App, cmd: str) needs { Mac } {
+    let p = cmd.split(" ")
+    let rest = if p.len() > 1 { cmd[(p[0].len() + 1)..cmd.len()].clone() } else { "" }
+    if p[0] == "main" { open_menu(mut a, "") }
+    if p[0] == "list" { open_health(mut a, "") }
+    if p[0] == "add" {
+        a.edit = -1
+        ask_tag(mut a)
+    }
+    if p[0] == "tag" {
+        a.draft = new_nudge(rest, "every 60", "", 0)
+        ask_words(mut a)
+    }
+    if p[0] == "own" {
+        a.draft.text = ""
+        next_step(mut a, "")
+    }
+    if p[0] == "when" { next_step(mut a, rest) }
+    if p[0] == "all" {
+        let on = setting(settings(a), "nudge") == "off"
+        let _ = set(a, "nudge", if on { "on" } else { "off" })
+        open_health(mut a, if on { "Nudges are on." } else { "All off. I stay, quietly." })
+    }
+    if p[0] == "fresh" {
+        match load(path_of(a, "nudges.txt")) {
+            .Some(old) => if read_nudges(old).is_none() && save(path_of(a, "nudges.txt.damaged"), old) && save(path_of(a, "nudges.txt"), "") { open_health(mut a, "A new, empty list.") }
+            .None => say(NUDGES_BROKEN, false)
+        }
+        return
+    }
+    if p[0] == "daily" {
+        let on = setting(settings(a), "fitness daily") == "off"
+        let _ = set(a, "fitness daily", if on { "on" } else { "off" })
+        open_health(mut a, if on { "I check your fitness once a day." } else { "I only check when you say \"my fitness\"." })
+    }
+    if p[0] == "pet" {
+        if !set(a, "pet", rest) { return }
+        wake_pet(a)
+        pose("yay", false)
+        open_pets(mut a, "Hi! I am ${pet_name(a, pet_kind(a))}.")
+    }
+    if p[0] == "restore" && a.gone.len() > 0 {
+        let all = nudges_now(a) ?? Vec.new()
+        all.push(a.gone[a.gone.len() - 1].clone())
+        let _ = a.gone.try_remove(a.gone.len() - 1)
+        let _ = save_nudges(mut a, all, "It is back.")
+    }
+    if p[0] != "open" && p[0] != "time" && p[0] != "words" && p[0] != "pause" && p[0] != "remove" { return }
+    let all = nudges_now(a) ?? Vec.new()
+    let i = whole(rest).to_u64()
+    if i >= all.len() {
+        open_health(mut a, "")
+        return
+    }
+    a.edit = i.to_i64()
+    a.draft = all[i].clone()
+    if p[0] == "open" {
+        let n = all[i].clone()
+        choices(mut a, "${nudge_row(n)}, ${if n.on { rule_words(n.rule) } else { "paused" }}.", [
+            MenuRow { name: "Change the time", hint: rule_words(n.rule), run: "=h time ${i}" },
+            MenuRow { name: "Change the words", hint: if n.text.len() > 0 { n.text.clone() } else { "${pet_name(a, pet_kind(a))}'s own" }, run: "=h words ${i}" },
+            MenuRow { name: if n.on { "Pause" } else { "Start again" }, run: "=h pause ${i}" },
+            MenuRow { name: "Remove", run: "=h remove ${i}" },
+            MenuRow { name: "Back", run: "=h list" },
+        ], "", "What do you need?")
+    }
+    if p[0] == "time" { ask_when(mut a) }
+    if p[0] == "words" { ask_words(mut a) }
+    if p[0] == "pause" {
+        all[i].on = !all[i].on
+        all[i].last = Mac.minute()
+        let _ = save_nudges(mut a, all, if all[i].on { "Started again." } else { "Paused." })
+    }
+    if p[0] == "remove" {
+        a.gone.push(all[i].clone())
+        let _ = all.try_remove(i)
+        let _ = save_nudges(mut a, all, "Removed.")
+    }
+}
+
+priv fn did(mut a: App, about: str) needs { Mac } {
+    let known = false
+    for k in NUDGE_KINDS { if k == about { known = true } }
+    if !known { return }
+    match load(path_of(a, "habits.txt")) {
+        .Some(old) => { let _ = save(path_of(a, "habits.txt"), with_habit(old, about, Mac.minute())) }
+        .None => ()
+    }
+}
+
+/// Today's plan from "my fitness", or "".
+priv fn plan_today(a: App) -> str needs { Mac } {
+    for item in day_items(load(path_of(a, "days.txt")) ?? "", iso_day(Mac.today())) { if item[0] == "spark" { return item[1].clone() } }
+    ""
+}
+
+/// What the pet says as the box opens. It also sets how it acts, and the buttons.
+priv fn greeting(mut a: App) -> str needs { Mac } {
+    let now = Mac.minute()
+    let plan = plan_today(a)
+    if a.missed.len() > 0 {
+        let n = a.missed[0].clone()
+        a.missed = Vec.new()
+        a.topic = n.tag.clone()
+        pose(pet_pose(n.tag), true)
+        return "You missed my card: ${if n.text.len() > 0 { n.text.clone() } else { nudge_name(n.tag) }}."
+    }
+    let sat = if a.seat_ms > 0 { ((Mac.now_ms() - a.seat_ms) / 60000).to_i64() } else { 0 }
+    let t = pet_topic(load(path_of(a, "habits.txt")) ?? "", now, sat, plan.len() > 0)
+    let about = if now < a.hush_until || setting(settings(a), "nudge") == "off" { "quiet" } else { t[0].clone() }
+    a.topic = about.clone()
+    pose(pet_pose(about), about != "quiet")
+    let line = if about == "fitness" { plan } else { pet_line(about, (now / 7).to_u64()) }
+    if t[1] == "usual" && about != "quiet" { "${usual_words(about)}${line}" } else { line }
+}
+
+/// The buttons and the pet itself.
+priv fn pet_event(mut a: App, code: u64) needs { Mac } {
+    let n = Mac.now_ms() / 1000
+    if code == 24 || code == 25 {
+        if a.card_until == 0 { return }
+        a.card_open = false
+        if code == 24 {
+            did(mut a, a.card.tag.clone())
+            pose("yay", false)
+            card(pet_line("done", n))
+        } else {
+            a.card_again = Mac.now_ms() + 600000
+            card("Okay, in 10 minutes.")
+        }
+        a.card_until = Mac.now_ms() + 1800
+        return
+    }
+    if a.s.phase != Phase.Menu { return }
+    let about = if code == 20 { "poke" } else if code == 22 { "done" } else { "quiet" }
+    if code == 22 { did(mut a, a.topic.clone()) }
+    if code == 23 { a.hush_until = Mac.minute() + 120 }
+    pose(pet_pose(about), false)
+    let b = std.bytes.of_str(pet_line(about, n))
+    Mac.bubble(b.view_of())
+}
+
+priv fn card(text: str) needs { Mac } {
+    let t = std.bytes.of_str(text)
+    Mac.card(t.view_of())
+}
+
+priv fn show_card(mut a: App, n: Nudge) needs { Mac } {
+    let line = if n.text.len() > 0 { n.text.clone() } else if n.tag == "fitness" { plan_today(a) } else { pet_line(n.tag, (Mac.now_ms() / 1000)) }
+    pose(pet_pose(n.tag), true)
+    card(if line.len() > 0 { line } else if n.tag == "fitness" { "Shoes on? A short one counts too." } else { "Time for: ${n.tag}" })
+    a.card = n.clone()
+    a.card_open = true
+    a.card_again = 0
+    a.card_until = Mac.now_ms() + 30000
+}
+
+/// Once a minute: is one due? The card never takes the keyboard, so it may come while they work.
 priv fn maybe_nudge(mut a: App) needs { Mac } {
     let now = Mac.now_ms()
-    if a.s.phase != Phase.Idle || now < a.nudge_checked_ms + 60000 { return }
+    if a.card_until > 0 && now > a.card_until {
+        if a.card_open { a.missed = [a.card.clone()] }
+        a.card_open = false
+        a.card_until = 0
+        card("")
+    }
+    if now < a.nudge_checked_ms + 20000 { return }
     a.nudge_checked_ms = now
-    if !nudge_due(settings(a), Mac.today(), Mac.hour(), Mac.there() == 1) { return }
-    // Marked first: if that cannot be saved, stay quiet rather than nudge every minute.
-    if set(a, "nudged", "${Mac.today()}") && may_interrupt(mut a.s, now) { show_nudge(mut a) }
+    let there = Mac.there() == 1
+    if there {
+        if a.seat_ms == 0 || now > a.seen_ms + 600000 { a.seat_ms = now }
+        a.seen_ms = now
+    }
+    maybe_fitness(mut a, there)
+    if !there || a.card_until > 0 || a.s.phase == Phase.Listening || a.s.phase == Phase.Thinking { return }
+    if a.card_again > 0 {
+        // Turned off, paused or removed since: then it does not come back.
+        let wanted = false
+        for n in nudges_now(a) ?? Vec.new() { if n.on && n.tag == a.card.tag && n.text == a.card.text { wanted = true } }
+        if !wanted || setting(settings(a), "nudge") == "off" {
+            a.card_again = 0
+            return
+        }
+        if now > a.card_again {
+            let again = a.card.clone()
+            show_card(mut a, again)
+        }
+        return
+    }
+    if setting(settings(a), "nudge") == "off" { return }
+    let all = nudges_now(a) ?? Vec.new()
+    let minute = Mac.minute()
+    match nudge_now(all, long_number(setting(settings(a), "nudge shown")), minute, there) {
+        .Some(i) => {
+            all[i].last = minute
+            // Marked first: if that cannot be saved, stay quiet rather than nudge every minute.
+            if !save(path_of(a, "nudges.txt"), write_nudges(all)) || !set(a, "nudge shown", "${minute}") { return }
+            let n = all[i].clone()
+            show_card(mut a, n)
+        }
+        .None => ()
+    }
+}
+
+/// Once a day in the background, for people whose "my fitness" works. Nothing is shown.
+priv fn maybe_fitness(mut a: App, there: bool) needs { Mac } {
+    let now = Mac.now_ms()
+    if !a.real || !there || a.s.phase != Phase.Idle || Mac.hour() < 6 || a.fit_tries >= 3 || now < a.fit_next_ms { return }
+    let known = settings(a)
+    if setting(known, "fitness") != "on" || setting(known, "fitness daily") == "off" || plan_today(a).len() > 0 || setting(known, "fitness looked") == iso_day(Mac.today()) { return }
+    a.fit_tries += 1
+    a.fit_next_ms = now + 3600000
+    if run_tool(mut a, Job.Fitness, "claude", fitness_args(), fitness_question(iso_day(Mac.today()), iso_day(Mac.today() - 29)), "") { a.quiet = true }
+}
+
+// ---- an added file
+
+priv fn file_rows(mut a: App, title: str) needs { Mac } {
+    choices(mut a, title, [
+        MenuRow { name: "What does it say, in short?", hint: ask_who(a), run: "=file short" },
+        MenuRow { name: "Fix its text", hint: "copied, then ⌘V", run: "=file fix" },
+        MenuRow { name: "Copy its text", hint: "then ⌘V", run: "=file copy" },
+        MenuRow { name: "Back", run: "=h main" },
+    ], "file", "Ask about this file")
+}
+
+priv fn attach(mut a: App) needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n: u64 = 0
+    let had = typed_now().trim().clone()
+    let r = Mac.attached(mut buf.items.slice_mut(0, BUF), mut n)
+    a.file_cut = r == 4
+    if r != 0 && r != 4 {
+        if r != 1 { pose("oops", false) }
+        a.form = ""
+        draw_menu(mut a, if r == 1 { "No file, no problem." } else if r == 2 { "I found no words in that file. I read text, PDFs and pictures with writing." } else { "That file is too big for me. 40 MB is the most." }, had, 1)
+        menu_opened(mut a.s, Mac.now_ms())
+        return
+    }
+    let all = to_text(buf, n)
+    let name = all.split("\n")[0].clone()
+    let text = all[(name.len() + 1)..all.len()].clone()
+    a.file_name = name.clone()
+    a.file_text = text
+    file_rows(mut a, "Got ${name}. Ask me about it, or pick one.${if a.file_cut { " I read the first part." } else { "" }}")
+    if had.len() > 0 {
+        // The question was typed first: Enter asks it.
+        a.typed = had.clone()
+        a.rows = form_rows(a, had)
+        put_menu(a, "Got ${name}. Enter asks your question about it.", had, 1)
+    }
+}
+
+priv fn ask_who(a: App) -> str needs { Mac } {
+    let who = usual(a)
+    if is_online(who) { "asks ${who_name(who)}" } else { "on this Mac" }
+}
+
+priv fn file_run(mut a: App, what: str) needs { Mac } {
+    if what == "short" {
+        a.form = "file"
+        form_typed(mut a, "What does this say? Answer in at most five short lines.")
+        return
+    }
+    let text = a.file_text.clone()
+    if what == "fix" {
+        fix(mut a, text)
+        return
+    }
+    let t = std.bytes.of_str(text)
+    Mac.copy(t.view_of())
+    say(if a.file_cut { "I copied the first part of it. Press ⌘V to paste." } else { "Copied. Press ⌘V to paste." }, false)
 }
 
 /// The selected text if there is some, else what was copied. `from_keys` was the shortcut: then only a selection counts.
@@ -1434,6 +1994,15 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
         _ => false
     }
     if !chooses && !a.waits_here { a.waiting = "" }
+    a.form = ""
+    // These open windows of macOS, which take the keyboard: the box goes first, so losing it is no "Escape".
+    let windows = match ask {
+        .Private(_) => true
+        .Backup(_) => true
+        .Code(_) => true
+        _ => false
+    }
+    if windows { Mac.hide() }
     match ask {
         .Words => return false
         .FixCopied => fix_here(mut a, false)
@@ -1499,8 +2068,11 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
             stay_open(mut a)
         }
         .SetKeys(name, said) => set_keys(mut a, name, said)
-        .Nudge => show_nudge(mut a)
-        .NudgeSet(on) => say(if !set(a, "nudge", if on { "on" } else { "off" }) { "I could not save that." } else if on { "The morning nudge is on." } else { "The morning nudge is off." }, false)
+        .Health => open_health(mut a, "")
+        .NudgeSet(on) => say(if !set(a, "nudge", if on { "on" } else { "off" }) { "I could not save that." } else if on { "Nudges are on." } else { "All nudges are off. \"turn on nudges\" brings them back." }, false)
+        .SetNudge(n) => set_nudge(mut a, n)
+        .Pets => open_pets(mut a, "")
+        .PetName(name) => name_pet(mut a, name)
         .Code(site) => login(mut a, site)
     }
     true
@@ -1559,7 +2131,8 @@ priv fn guess_words(a: App) -> str needs { Mac } {
 
 /// `field` is what the typing line starts with.
 priv fn open_menu(mut a: App, field: str) needs { Mac } {
-    draw_menu(mut a, if a.said.len() > 0 { "You said \"${a.said}\". Pick what you meant." } else { "Type to search, or hold ${key_text(keys_of(settings(a), 5))} and talk" }, field, 1)
+    let title = if a.said.len() > 0 { "You said \"${a.said}\". Pick what you meant." } else if field.len() > 0 { "Go on, I'm listening." } else { greeting(mut a) }
+    draw_menu(mut a, title, field, 1)
     menu_opened(mut a.s, Mac.now_ms())
 }
 
@@ -1585,6 +2158,7 @@ priv fn row_text(a: App) -> str needs { Mac } {
 }
 
 priv fn draw_menu(mut a: App, title: str, field: str, take: u64) needs { Mac } {
+    a.form = ""
     a.rows = menu_rows(field, meaning(a, field), usual(a), Mac.today())
     a.typed = field.clone()
     if a.said.len() > 0 && take == 1 && field.len() == 0 {
@@ -1607,6 +2181,7 @@ priv fn put_menu(a: App, title: str, field: str, take: u64) needs { Mac } {
     let h = std.bytes.of_str(title)
     let r = std.bytes.of_str(row_text(a))
     let f = std.bytes.of_str(field)
+    hint(if take == 0 { "Listening…" } else { "Type, or hold ${key_text(keys_of(settings(a), 5))} and talk" })
     Mac.menu(h.view_of(), r.view_of(), f.view_of(), take)
 }
 
@@ -1629,10 +2204,16 @@ priv fn open_tasks(mut a: App) needs { Mac } {
 }
 
 /// The typing changed: new rows, the same typing line.
+priv fn typed_now() -> str needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n = Mac.typed(mut buf.items.slice_mut(0, BUF))
+    to_text(buf, n)
+}
+
 priv fn retype(mut a: App, words: str) needs { Mac } {
     if a.s.phase != Phase.Menu { return }
     a.typed = words.clone()
-    a.rows = menu_rows(words, meaning(a, words), usual(a), Mac.today())
+    a.rows = if a.form.len() > 0 { form_rows(a, words) } else { menu_rows(words, meaning(a, words), usual(a), Mac.today()) }
     let r = std.bytes.of_str(row_text(a))
     Mac.rows(r.view_of())
 }
@@ -1659,6 +2240,10 @@ priv fn read_chosen(mut a: App) needs { Mac } {
     let words = to_text(buf, n)
     let said = a.said.clone()
     a.said = ""
+    if a.form.len() > 0 && words.trim().len() > 0 {
+        form_typed(mut a, words.trim().clone())
+        return
+    }
     // Enter can arrive before the last letter was looked at.
     if words.trim().len() > 0 && words.trim() != a.typed.trim() {
         a.rows = menu_rows(words, meaning(a, words), usual(a), Mac.today())
@@ -1701,6 +2286,14 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         say("Fixing…", false)
         fix_with(mut a)
         a.sure = false
+        return
+    }
+    if run.starts_with("=h ") {
+        health_run(mut a, run[3..run.len()].clone())
+        return
+    }
+    if run.starts_with("=file ") {
+        file_run(mut a, run[6..run.len()].clone())
         return
     }
     if run.starts_with("=text ") {
@@ -1819,14 +2412,19 @@ priv fn show_answer(mut a: App) needs { Mac } {
     if a.job == Job.Answer {
         a.last = clean_answer(to_text(buf, n), "")
         say("${who_name(a.who)}\n\n${a.last}", false)
+        a.answered = true
         time_to_read(mut a.s, a.last.len())
         return
     }
     if a.job == Job.Fitness {
         match fitness_report(to_text(buf, n), Mac.today(), Mac.hour()) {
             .Some(t) => {
-                say(t, false)
-                time_to_read(mut a.s, t.len())
+                if !a.quiet {
+                    pose("run", false)
+                    say(t, false)
+                    time_to_read(mut a.s, t.len())
+                }
+                let _ = set(a, "fitness looked", iso_day(Mac.today()))
                 let _ = set(a, "fitness", "on")
                 match load(path_of(a, "days.txt")) {
                     .Some(old) => { let _ = save(path_of(a, "days.txt"), with_fitness(old, iso_day(Mac.today()), t)) }
@@ -1834,10 +2432,13 @@ priv fn show_answer(mut a: App) needs { Mac } {
                 }
             }
             .None => {
-                say(FITNESS_SETUP, false)
-                time_to_read(mut a.s, 700)
+                if !a.quiet {
+                    say(FITNESS_SETUP, false)
+                    time_to_read(mut a.s, 700)
+                }
             }
         }
+        if a.quiet { end_quiet(mut a) }
         return
     }
     if a.job == Job.Count {
@@ -1892,6 +2493,12 @@ priv fn show_answer(mut a: App) needs { Mac } {
     time_to_read(mut a.s, fixed.len())
 }
 
+/// The background work is over, and nobody saw it.
+priv fn end_quiet(mut a: App) needs { Mac } {
+    a.quiet = false
+    let _ = step(mut a.s, Event.Escape, Mac.now_ms())
+}
+
 priv fn forget_said(mut a: App) {
     a.said = ""
     a.guess = Ask.Words
@@ -1912,14 +2519,19 @@ priv fn event_of(code: u64) -> Event {
     Event.Tick
 }
 
+priv fn listening() needs { Mac } {
+    pose("listen", false)
+    let b = std.bytes.of_str("Listening…")
+    Mac.bubble(b.view_of())
+}
+
 /// The menu stays on screen while listening, so the things you can say are in front of you.
 priv fn begin_mic(mut a: App) needs { Mac } {
     Mac.mark_app()
+    // On screen first: opening the microphone can take a moment.
+    if a.s.dictate { Mac.hide() } else if a.s.from_menu { listening() } else { draw_menu(mut a, "Listening… let go when you are done", "", 0) }
+    Mac.sign(1)
     let r = Mac.mic_start()
-    if r == 0 {
-        if a.s.dictate { Mac.hide() } else if !a.s.from_menu { draw_menu(mut a, "Listening… let go when you are done", "", 0) }
-        Mac.sign(1)
-    }
     if r != 0 {
         mic_refused(mut a.s, Mac.now_ms())
         say(if r == 1 { "Allow the microphone, then hold the keys again." } else { "No microphone found." }, false)
@@ -1946,7 +2558,7 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
             Mac.mic_stop(0)
             say(with_keys(DICTATE_HINT, settings(a)), false)
         }
-        .ReadText => read_words(mut a, heard())
+        .ReadText => if a.form.len() > 0 && Mac.open() == 1 { form_typed(mut a, heard()) } else { read_words(mut a, heard()) }
         .ShowAnswer => show_answer(mut a)
         // A guess that never came changes nothing: the words are already on screen.
         .ShowNoAnswer => match a.job {
@@ -1956,8 +2568,12 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
                 say("Private stayed locked.", false)
             }
             .Fitness => {
-                say(FITNESS_SETUP, false)
-                time_to_read(mut a.s, 700)
+                if a.quiet {
+                    end_quiet(mut a)
+                } else {
+                    say(FITNESS_SETUP, false)
+                    time_to_read(mut a.s, 700)
+                }
             }
             .Try => {
                 Mac.rest()
@@ -1978,9 +2594,25 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
             open_menu(mut a, "")
         }
         .ShowLoading => say("Getting ready…", false)
-        .ShowNothingHeard => say("I didn't hear anything.", false)
+        .ShowNothingHeard => {
+            if a.s.dictate {
+                say("I didn't hear anything.", false)
+            } else {
+                pose("oops", false)
+                let words = "My ears missed that. Hold ${key_text(keys_of(settings(a), 5))} while you talk, or type."
+                // The list and what is typed stay as they are.
+                if Mac.open() == 1 {
+                    Mac.sign(0)
+                    let b = std.bytes.of_str(words)
+                    Mac.bubble(b.view_of())
+                } else {
+                    draw_menu(mut a, words, "", 1)
+                }
+            }
+        }
         .ShowEngineFailed => choose_speech(mut a, if is_there(speech_path(a)) { "The speech model did not load." } else { "To talk, I need a speech model." })
         .Hide => {
+            a.form = ""
             a.wish = PrivateAsk { verb: PrivateVerb.List }
             forget_said(mut a)
             // Text waits only while its model is on the way.
@@ -2035,6 +2667,7 @@ priv fn check_file(mut a: App, path: str, shot: str, dictate: bool) -> u8 needs 
 
 priv fn finish_line(mut a: App, line: str) needs { Mac, std.sys.Stdio } {
     while a.s.phase == Phase.Working { perform(step(mut a.s, event_of(Mac.next_event(50)), Mac.now_ms()), mut a) }
+    settle(mut a)
     std.sys.Stdio.eprintln("> ${line}\n${heard_on_screen()}\n")
 }
 
@@ -2079,7 +2712,36 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
         }
         if line.starts_with("@type ") {
             if a.s.phase != Phase.Menu { open_menu(mut a, "") }
-            retype(mut a, line[6..line.len()].clone())
+            let words = line[6..line.len()].clone()
+            put_menu(a, heard_on_screen().split("\n")[0].clone(), words, 1)
+            retype(mut a, words)
+            finish_line(mut a, line)
+            continue
+        }
+        if line == "@deaf" {
+            // Held, and nothing was said.
+            a.s.phase = Phase.Thinking
+            a.s.dictate = false
+            perform(step(mut a.s, Event.TextFailed, Mac.now_ms()), mut a)
+            finish_line(mut a, line)
+            continue
+        }
+        if line == "@poke" || line == "@did" || line == "@later" || line == "@card did" || line == "@card later" {
+            pet_event(mut a, if line == "@poke" { 20 } else if line == "@did" { 22 } else if line == "@later" { 23 } else if line == "@card did" { 24 } else { 25 })
+            finish_line(mut a, line)
+            continue
+        }
+        if line == "@file" {
+            if a.s.phase != Phase.Menu { open_menu(mut a, "") }
+            attach(mut a)
+            finish_line(mut a, line)
+            continue
+        }
+        if line.starts_with("@card ") {
+            match nudge_ask(line[6..line.len()]) {
+                .Some(n) => show_card(mut a, n)
+                .None => ()
+            }
             finish_line(mut a, line)
             continue
         }
@@ -2102,6 +2764,23 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
     0
 }
 
+/// A message that came while the menu was open stays there with the whole menu below it: nothing closes, nothing is pressed twice.
+priv fn settle(mut a: App) needs { Mac } {
+    if a.s.phase != Phase.Showing || Mac.open() != 1 { return }
+    let text = heard_on_screen()
+    if a.answered { forget_said(mut a) }
+    // Typed while an answer was on its way: it stays.
+    draw_menu(mut a, text, typed_now(), 1)
+    if a.answered && a.typed.len() == 0 {
+        let rows: Vec<MenuRow> = [MenuRow { name: "Copy the answer", hint: "then ⌘V", run: "copy that" }]
+        for r in a.rows { rows.push(r.clone()) }
+        a.rows = rows
+        put_menu(a, text, "", 1)
+    }
+    a.answered = false
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
 /// One turn of the real loop.
 priv fn tick(mut a: App, code: u64) needs { Mac } {
     if (code == 4 || code == 5) && a.trying_speech {
@@ -2109,8 +2788,13 @@ priv fn tick(mut a: App, code: u64) needs { Mac } {
         let _ = speech_tried(mut a, code == 4)
         return
     }
-    let act = step(mut a.s, event_of(code), Mac.now_ms())
+    let now = Mac.now_ms()
+    // A tap is a tap, also when the microphone was slow to open.
+    let held = Mac.held()
+    let at = if code == 2 && held > 0 && a.s.since_ms + held < now { a.s.since_ms + held } else { now }
+    let act = step(mut a.s, event_of(code), at)
     perform(act, mut a)
+    settle(mut a)
     maybe_nudge(mut a)
     maybe_back_up(mut a)
     watch_fetch(mut a)
@@ -2124,6 +2808,7 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
     let home = std.sys.Env.var("HOME") ?? ""
     let a = App { model: "${home}/Library/Application Support/NudgeOS/models/writer.gguf", home: "${home}/Library/Application Support/NudgeOS", speech: "${home}${MODEL}" }
     look_for_models(mut a, home)
+    wake_pet(a)
     if args.len() > 1 && args[0] == "--say" {
         Mac.test_copied(std.bytes.of_str("").view_of())
         let lines: Vec<str> = Vec.new()
@@ -2166,6 +2851,14 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
             let buf: Vec<u8> = Vec.filled(BUF, 0u8)
             let n = Mac.typed(mut buf.items.slice_mut(0, BUF))
             retype(mut a, to_text(buf, n))
+            continue
+        }
+        if code == 21 {
+            if a.s.phase == Phase.Menu { attach(mut a) }
+            continue
+        }
+        if code >= 20 {
+            pet_event(mut a, code)
             continue
         }
         if code >= 12 {

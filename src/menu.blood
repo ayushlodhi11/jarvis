@@ -6,8 +6,9 @@ namespace nudgeos
 @derive(Eq)
 pub struct MenuRow { name: str, hint: str = "", run: str }
 
-priv const FEATURES: [[str; 4]; 19] = [
+priv const FEATURES: [[str; 4]; 20] = [
     ["Fix my text", "type it here, or select it and press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
+    ["Health nudges", "\"water every 3 hours\"", "health", "nudge water meditate move stretch break vitamins remind reminder fitness"],
     ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
     ["My tasks", "{tasks}   \"what's next?\"", "what's next", "todo to-do list next"],
     ["Add a task", "{new task}   \"add a task, call the bank tomorrow\"", "add a task ", "new todo remind reminder"],
@@ -22,7 +23,7 @@ priv const FEATURES: [[str; 4]; 19] = [
     ["My fitness", "\"my fitness\"", "my fitness", "run running strava gorun challenge km"],
     ["Private: IDs and secrets", "\"private, passport number\"", "private ", "password kyc wifi card vault"],
     ["Login codes", "\"code for GitHub\"", "code for ", "otp totp 2fa"],
-    ["Morning nudge", "\"turn off the morning nudge\"", "morning nudge", "move meditate health"],
+    ["Change my pet", "eight to choose from", "my pet", "cat dog fox panda penguin bunny frog dragon animal character name"],
     ["Backup", "\"set up backup\"  \"restore\"", "backup", "drive icloud save copy recovery back up"],
     ["Help", "\"what can you do?\"", "help", "shortcuts guide keys settings"],
     ["Check for updates", "else once a day by itself", "check for updates", "new version automatic"],
@@ -86,6 +87,8 @@ priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
         .Keep(kind, t) => if t.len() > 0 { "Keep for today, ${kind}: ${t}" } else { "" }
         .Day(when) => if when == "share" { "Copy my day, ready to share" } else if when == "share yesterday" { "Copy yesterday, ready to share" } else if when == "yesterday" { "What I did yesterday" } else { "" }
         .Update(how) => if how == "on" { "Turn on automatic updates" } else if how == "off" { "Turn off automatic updates" } else { "" }
+        .SetNudge(n) => if n.rule == "off" { "Stop the ${nudge_name(n.tag)} nudges" } else { "New nudge: ${nudge_row(n)}, ${rule_words(n.rule)}" }
+        .PetName(name) => "Call my pet ${name}"
         .Undo => "Undo the last change to my tasks"
         .CopyLast => "Copy the last answer"
         .SetKeys(name, keys) => "Shortcut for ${name}: ${keys}"

@@ -1,0 +1,102 @@
+/// What the pet says and how it acts. Pure words, no clock and no screen.
+namespace nudgeos
+
+pub const PETS: [[str; 2]; 8] = [
+    ["Cat", "Mochi"], ["Dog", "Biscuit"], ["Fox", "Rusty"], ["Panda", "Bao"],
+    ["Penguin", "Pip"], ["Bunny", "Clover"], ["Frog", "Lily"], ["Dragon", "Ember"],
+]
+
+priv const WATER: [str; 6] = [
+    "Sip o'clock! I brought my tiny cup.",
+    "Glug glug? Your brain likes a splash.",
+    "I'm drinking. Want to copy me?",
+    "One sip for you, one dramatic sip for me.",
+    "Psst. Your water glass is feeling lonely.",
+    "Hydration break! Little one counts too.",
+]
+priv const MOVE: [str; 6] = [
+    "Big stretch! Arms up, like me.",
+    "Stand up with me? Just ten seconds.",
+    "Shoulder roll time. Wheee!",
+    "Your chair says it can survive without you.",
+    "Wiggle something. Anything. Ears count.",
+    "Walk to the window and report back.",
+]
+priv const CALM: [str; 6] = [
+    "Breathe in... and out. I'll wait with you.",
+    "Soft shoulders. Soft jaw. Soft paws.",
+    "One slow breath. No prize, just nice.",
+    "Let's be a quiet potato for a minute.",
+    "Nothing to fix for three breaths.",
+    "I'm floating. There's room for two.",
+]
+priv const BREAK: [str; 5] = [
+    "Off the chair, on the feet. Two minutes.",
+    "You forgot your break. I saved you one.",
+    "Eyes up! Look at something far away.",
+    "Pause button. Boop. Paused.",
+    "The work will wait. It has no legs.",
+]
+priv const QUIET: [str; 6] = [
+    "All quiet. I'm just here, being round.",
+    "No news. I polished my nose instead.",
+    "I'm keeping your spot warm.",
+    "Nothing to nag about. Lovely.",
+    "Small steps are still steps. So are hops.",
+    "Hi. That's it. That's the message.",
+]
+priv const POKE: [str; 6] = [
+    "Hee! That tickles!",
+    "Boop received.",
+    "Hey, that's my squishy side!",
+    "Again? Okay, but I'm very serious now.",
+    "You found the giggle button.",
+    "Eek! I was totally not napping.",
+]
+priv const DONE: [str; 4] = [
+    "Yes! Proud of you.",
+    "Look at you go!",
+    "That one counts. Hop hop!",
+    "Tiny win, big wiggle.",
+]
+
+/// One of the lines about this, picked by any number. "" for a tag of the person's own.
+pub fn pet_line(about: str, n: u64) -> str {
+    match about {
+        "water" => WATER[n % 6].clone()
+        "move" => MOVE[n % 6].clone()
+        "calm" => CALM[n % 6].clone()
+        "break" => BREAK[n % 5].clone()
+        "quiet" => QUIET[n % 6].clone()
+        "poke" => POKE[n % 6].clone()
+        "done" => DONE[n % 4].clone()
+        _ => ""
+    }
+}
+
+/// How the pet acts it out: names of poses in host/pets.
+pub fn pet_pose(about: str) -> str {
+    match about {
+        "water" => "water"
+        "move" => "stretch"
+        "calm" => "calm"
+        "break" => "sleep"
+        "fitness" => "run"
+        "poke" => "poke"
+        "done" => "yay"
+        "quiet" => ""
+        _ => "talk"
+    }
+}
+
+/// "You usually meditate around now. "
+pub fn usual_words(about: str) -> str {
+    let does = match about { "water" => "drink water", "move" => "move", "calm" => "meditate", "break" => "take a break", _ => "run" }
+    "You usually ${does} around now. "
+}
+
+/// "cat" or "my penguin" as the pet's own spelling, or "".
+pub fn pet_named(said: str) -> str {
+    for p in PETS { if std.text.ascii_lower_str(p[0]) == norm(said) { return p[0].clone() } }
+    ""
+}

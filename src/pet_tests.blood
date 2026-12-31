@@ -1,0 +1,12 @@
+namespace nudgeos
+
+test "the pet has words for everything it brings up" {
+    for k in ["water", "move", "calm", "break", "quiet", "poke", "done"] {
+        for n in 0..9 {
+            assert pet_line(k, n).len() > 0 && pet_line(k, n).len() < 70
+        }
+    }
+    assert pet_line("Vitamins", 3) == "" && pet_pose("Vitamins") == "talk" && pet_pose("water") == "water"
+    assert usual_words("calm") == "You usually meditate around now. "
+    assert pet_named("Penguin") == "Penguin" && pet_named("frog!") == "Frog" && pet_named("horse") == ""
+}

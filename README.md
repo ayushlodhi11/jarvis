@@ -4,7 +4,7 @@ Hold **⌃Space**, say what you need, let go. NudgeOS does it.
 
 <img src="docs/pictures/menu.png" alt="The NudgeOS menu" width="560">
 
-A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, shows what you did today ready to share, asks an AI, shows your AI usage, nudges you to move in the morning, and keeps private things behind your fingerprint.
+A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, shows what you did today ready to share, asks an AI, shows your AI usage, reminds you to drink, move and breathe with a small pet, and keeps private things behind your fingerprint.
 
 - **Your voice stays on your Mac.** Speech is turned into words by a local model, never online.
 - **The app is 20 MB. You pick the models.** Speech: Parakeet (0.7 GB) or your own file. Writing: a local model (2.7 GB), your own file, or your Claude or Codex (online, no download).
@@ -60,9 +60,17 @@ Sample data in all pictures.
 
 <img src="docs/pictures/usage.png" alt="Sample AI usage" width="560">
 
-**Health: a morning nudge, and how far to go today, from your challenge and your last 30 days**
+**Health nudges: "water every 3 hours", "meditate every morning", as many as you like**
 
-<img src="docs/pictures/nudge.png" alt="A morning nudge" width="560">
+<img src="docs/pictures/nudge.png" alt="A cat with a glass of water: Done, or In 10 min" width="360">
+
+<img src="docs/pictures/health.png" alt="A list of health nudges with their times" width="560">
+
+**Eight pets. Pick one, name it**
+
+<img src="docs/pictures/pets.png" alt="Cat, dog, fox, panda, penguin, bunny, frog and dragon" width="560">
+
+**How far to go today, from your challenge and your last 30 days**
 
 <img src="docs/pictures/fitness.png" alt="A sample running challenge" width="560">
 
@@ -92,7 +100,8 @@ Nothing, unless you ask for it. The one exception is the daily check for a new v
 | picking a model to download | nothing about you: it comes from Hugging Face |
 | automatic updates, once a day | a request to GitHub for the newest version, nothing about you. Off: "turn off updates" |
 | "my usage" | a request to Claude for your own limits |
-| "my fitness" | a request to Claude, which reads your GoRun challenges and at least your last 30 days of Strava activities |
+| "my fitness" | a request to Claude, which reads your GoRun challenges and at least your last 30 days of Strava activities. Once it has worked, NudgeOS also asks by itself once a day. Off: "health", then Daily fitness check |
+| asking about a file, when Claude or Codex answers | your question and the file's first 5,000 bytes of text |
 | "code for…" | whatever 1Password's own tool sends |
 
 ## Licence

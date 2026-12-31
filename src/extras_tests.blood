@@ -7,14 +7,6 @@ test "settings keep each other" {
     assert setting(with_setting(s, "ask", "mac"), "nudge") == "off"
 }
 
-test "one nudge each morning" {
-    assert nudge_due("", 100, 8, true)
-    assert !nudge_due("", 100, 8, false) && !nudge_due("", 100, 5, true) && !nudge_due("", 100, 11, true)
-    assert !nudge_due("nudged\t100\n", 100, 8, true) && nudge_due("nudged\t99\n", 100, 8, true)
-    assert !nudge_due("nudge\toff\n", 100, 8, true)
-    for d in 0..30 { assert nudge_line(d.to_i64()).len() > 0 }
-}
-
 test "usage lines" {
     assert claude_usage("Hello\nCurrent week (all models): 93% used · day 7 of 7 · resets Dec 31 at 9:30am (Asia/Calcutta)\n100% x") == "  week (all models): 93% used, resets Dec 31 at 9:30am"
     assert claude_usage("nope") == "  no numbers right now"
@@ -40,7 +32,7 @@ test "asking, settings and codes by voice" {
     assert understand("answer with my mac") == Ask.Answerer("mac")
     assert understand("Login code for GitHub.") == Ask.Code("GitHub")
     assert understand("My usage") == Ask.Usage
-    assert understand("Morning nudge") == Ask.Nudge
+    assert understand("Health nudges") == Ask.Health && understand("nudge me") == Ask.Health && understand("change my pet") == Ask.Pets && understand("Call my pet Coco") == Ask.PetName("Coco")
     assert understand("Turn off the morning nudge.") == Ask.NudgeSet(false)
     assert understand("Copy that.") == Ask.CopyLast
 }

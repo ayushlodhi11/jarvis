@@ -11,6 +11,7 @@ cp "$OUT/nudgeos" $APP/Contents/MacOS/NudgeOS
 cp vendor/transcribe/metallib/*.metallib $APP/Contents/Resources/
 mkdir -p $APP/Contents/Helpers/llama
 cp "$LLAMA/LICENSE" $APP/Contents/Resources/llama-LICENSE.txt
+cp host/pets/pets.{js,css} $APP/Contents/Resources/
 cp LICENSE THIRD_PARTY_NOTICES.md $APP/Contents/Resources/
 cp -P "$LLAMA"/llama-server "$LLAMA"/*.dylib $APP/Contents/Helpers/llama/
 for f in $APP/Contents/Helpers/llama/*; do [ -L $f ] || codesign --force --sign "$ID" $f 2>/dev/null; done
@@ -26,7 +27,7 @@ cat > $APP/Contents/Info.plist <<'P'
 <key>CFBundleName</key><string>NudgeOS</string>
 <key>CFBundleExecutable</key><string>NudgeOS</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleShortVersionString</key><string>0.6.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>

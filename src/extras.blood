@@ -1,4 +1,4 @@
-/// Settings, the morning nudge, AI usage and login codes. Pure: text in, text out.
+/// Settings, AI usage and login codes. Pure: text in, text out.
 namespace nudgeos
 
 /// "ask<TAB>claude", one setting per line. Empty when it was never set.
@@ -26,30 +26,6 @@ pub fn who_name(who: str) -> str {
     if who == "claude" { return "Claude (online)" }
     if who == "codex" { return "Codex (online)" }
     "Your Mac"
-}
-
-// ---- morning nudge
-
-priv const NUDGES: [str; 12] = [
-    "Your body called. It would like to be used today.",
-    "Three slow breaths before the first message. The internet will still be there, sadly.",
-    "Stand up. Stretch. Pretend it was your idea.",
-    "Sit still for five minutes. Technically you are already good at sitting.",
-    "A ten minute walk beats a ten minute scroll. Every time.",
-    "Your chair will not miss you. Take a lap.",
-    "Close your eyes and breathe for two minutes. This one counts as work.",
-    "Water, then window, then work. In that order.",
-    "Ten squats. Nobody is watching. Probably.",
-    "Your brain has forty tabs open. Breathe and close a few.",
-    "Move first, think second. It is easier in that order.",
-    "Be a plant for five minutes: sunlight, water, no meetings.",
-]
-
-pub fn nudge_line(day: i64) -> str { NUDGES[(if day < 0 { 0 } else { day % 12 }).to_u64()].clone() }
-
-/// Once a day, between 6 and 11 in the morning, and only while the person is there.
-pub fn nudge_due(settings: str, today: i64, hour: u64, there: bool) -> bool {
-    there && hour >= 6 && hour < 11 && setting(settings, "nudge") != "off" && setting(settings, "nudged") != "${today}"
 }
 
 // ---- AI usage
@@ -119,4 +95,4 @@ pub fn login_code(raw: str) -> Option<str> {
 // ---- help
 
 /// Pages, split like the usage pages. {fix} and the like become the real shortcuts.
-pub const HELP: str = "Start\u{1f}THREE THINGS TO KNOW\n\n  Talk       hold {talk}, say it, let go\n  Menu       tap {talk}, type to search, Enter\n  Dictate    hold {dictate}, and your words are typed\n\n  Esc closes. In pages like this, ← → turn them.\n\nSHORTCUTS\n\n  {fix}   fix the selected text\n  {tasks}   my tasks\n  {new task}   new task\n  {ask}   ask an AI\n  {usage}   AI usage\n\nIf I do not understand, tap {talk} and pick what you meant.\nI remember it.\u{1e}Text\u{1f}FIX MY TEXT\n\n  Type or paste it in the menu, then Enter. It is copied.\n  Or select text in any app and press {fix}.\n  The fixed text takes its place. ⌘Z undoes it.\n  The local model works on this Mac. Claude and Codex\n  are online, if you chose one of them.\n\nDICTATE\n\n  Hold {dictate}, talk, let go.\n  I never type into password fields and never press Enter.\u{1e}Tasks\u{1f}TASKS\n\n  \"add a task, call the bank tomorrow\"\n  \"what's next?\"\n  \"done with the bank\"\n  \"undo\"\n\nMY DAY\n\n  \"note, the demo went well\"    \"quote, less but better\"\n  \"my day\"        done, notes and fitness, ready to share\n  \"yesterday\"\n\nMORNING NUDGE\n\n  One line between 6 and 11, once a day.\n  \"nudge me\"      \"turn off the morning nudge\"\u{1e}Ask\u{1f}ASK\n\n  \"ask, why is the sky blue?\"     answered on this Mac\n  \"ask Claude...\"  \"ask Codex...\"  answered online\n  \"answer with Claude\"            changes who answers \"ask\"\n  \"copy that\"                     copies the answer\n\n  Online AIs get your question and nothing else.\n\nAI USAGE\n\n  {usage} or \"my usage\": limits, hours, days, weeks,\n  projects, models and apps. Counted on this Mac.\u{1e}Private\u{1f}PRIVATE\n\n  \"private save wifi = ...\"   typing is safer than saying it\n  \"private, wifi\"             shows it\n  \"private copy wifi\"         copies it, wiped after a minute\n  \"private delete wifi\"       needs the full name\n  \"private\"                   lists the names\n\n  Opens with your finger or Mac password, every time.\n  Never goes to an AI.\n\nLOGIN CODES\n\n  \"code for GitHub\"   from 1Password\u{1e}Fitness\u{1f}MY FITNESS\n\n  \"my fitness\"       what is done and what is left\n  \"set up fitness\"   how to connect GoRun and Strava\u{1e}Change\u{1f}CHANGE A SHORTCUT\n\n  \"shortcut for tasks is control option J\"\n\n  Names: talk, dictate, fix, tasks, new task, ask, usage.\n  Use two or more of control, option, shift, command, and a letter or Space.\n  \"choose AI\"   local model, Claude, Codex or your own file\n  \"choose speech model\"   what hears you\n\nBACKUP\n\n  \"set up backup\"      pick a folder, Drive or iCloud\n  \"back up now\"        else once a day by itself\n  \"back up private\"    has its own password\n  \"restore\"            on a new Mac\n\n  Locked on this Mac before it goes anywhere.\n\nUPDATES\n\n  Once a day, by itself. \"check for updates\"  \"turn off updates\""
+pub const HELP: str = "Start\u{1f}THREE THINGS TO KNOW\n\n  Talk       hold {talk}, say it, let go\n  Menu       tap {talk}, type to search, Enter\n             or click the microphone and talk\n  Dictate    hold {dictate}, and your words are typed\n\n  Esc closes. In pages like this, ← → turn them.\n\nSHORTCUTS\n\n  {fix}   fix the selected text\n  {tasks}   my tasks\n  {new task}   new task\n  {ask}   ask an AI\n  {usage}   AI usage\n\nIf I do not understand, tap {talk} and pick what you meant.\nI remember it.\u{1e}Text\u{1f}FIX MY TEXT\n\n  Type or paste it in the menu, then Enter. It is copied.\n  The paperclip takes a file: text, a PDF or a picture.\n  Or select text in any app and press {fix}.\n  The fixed text takes its place. ⌘Z undoes it.\n  The local model works on this Mac. Claude and Codex\n  are online, if you chose one of them.\n\nDICTATE\n\n  Hold {dictate}, talk, let go.\n  I never type into password fields and never press Enter.\u{1e}Tasks\u{1f}TASKS\n\n  \"add a task, call the bank tomorrow\"\n  \"what's next?\"\n  \"done with the bank\"\n  \"undo\"\n\nMY DAY\n\n  \"note, the demo went well\"    \"quote, less but better\"\n  \"my day\"        done, notes and fitness, ready to share\n  \"yesterday\"\u{1e}Ask\u{1f}ASK\n\n  \"ask, why is the sky blue?\"     answered on this Mac\n  \"ask Claude...\"  \"ask Codex...\"  answered online\n  \"answer with Claude\"            changes who answers \"ask\"\n  \"copy that\"                     copies the answer\n\n  Online AIs get your question and nothing else.\n\nAI USAGE\n\n  {usage} or \"my usage\": limits, hours, days, weeks,\n  projects, models and apps. Counted on this Mac.\u{1e}Private\u{1f}PRIVATE\n\n  \"private save wifi = ...\"   typing is safer than saying it\n  \"private, wifi\"             shows it\n  \"private copy wifi\"         copies it, wiped after a minute\n  \"private delete wifi\"       needs the full name\n  \"private\"                   lists the names\n\n  Opens with your finger or Mac password, every time.\n  Never goes to an AI.\n\nLOGIN CODES\n\n  \"code for GitHub\"   from 1Password\u{1e}Health\u{1f}HEALTH NUDGES\n\n  \"water every 3 hours\"     \"meditate every morning\"\n  \"nudge me to take my vitamins every day at 9\"\n  \"health\"          see, change, pause or remove them\n  \"stop water nudges\"      \"turn off nudges\"\n\n  The ones you set come as a small card in the corner.\n  Else your pet brings up one thing when you open me,\n  by the time of day and what you usually do.\n\nYOUR PET\n\n  \"my pet\"          eight to choose from\n  \"call my pet Coco\"\n\nMY FITNESS\n\n  \"my fitness\"      what to do today, done and left\n  \"set up fitness\"   how to connect GoRun and Strava\u{1e}Change\u{1f}CHANGE A SHORTCUT\n\n  \"shortcut for tasks is control option J\"\n\n  Names: talk, dictate, fix, tasks, new task, ask, usage.\n  Use two or more of control, option, shift, command, and a letter or Space.\n  \"choose AI\"   local model, Claude, Codex or your own file\n  \"choose speech model\"   what hears you\n\nBACKUP\n\n  \"set up backup\"      pick a folder, Drive or iCloud\n  \"back up now\"        else once a day by itself\n  \"back up private\"    has its own password\n  \"restore\"            on a new Mac\n\n  Locked on this Mac before it goes anywhere.\n\nUPDATES\n\n  Once a day, by itself. \"check for updates\"  \"turn off updates\""

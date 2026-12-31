@@ -1,0 +1,398 @@
+/// Health nudges: the ones a person sets ("water every 3 hours"), which come as a notification, and what the pet
+/// says when the box opens and nothing was set. Pure: the clock comes in as minutes since 1 January 1970, local time.
+namespace nudgeos
+
+pub const NUDGE_KINDS: [str; 5] = ["water", "move", "calm", "break", "fitness"]
+
+/// One nudge. The person can have as many as they like, also two of the same tag.
+@derive(Eq)
+pub struct Nudge {
+    /// A ready one from NUDGE_KINDS, or the person's own word, such as "Vitamins".
+    tag: str = ""
+    /// "every 180" (minutes) or "at 420" (minute of the day). "off" only when somebody asks to stop a tag.
+    rule: str = ""
+    /// What to say, or "" for the pet's own words.
+    text: str = ""
+    on: bool = true
+    /// When it was last shown, or made.
+    last: i64 = 0
+}
+
+priv const TAG_MAX: u64 = 24
+priv const TEXT_MAX: u64 = 90
+
+/// One line, without the signs the file is built from, and not too long. Never cuts inside a letter.
+priv fn one_line(s: str, most: u64) -> str {
+    let t = bare(s.replace("\t", " ").replace("\n", " ").replace("\r", " "))
+    if t.len() <= most { return t }
+    let out = ""
+    for w in t.split(" ") {
+        if out.len() + w.len() + 1 > most { break }
+        if out.len() > 0 { out.push(" ") }
+        out.push(w)
+    }
+    out
+}
+
+pub fn new_nudge(tag: str, rule: str, text: str, now: i64) -> Nudge {
+    let k = kind_of(std.text.ascii_lower_str(bare(tag)))
+    let t = if k.len() > 0 { k } else { capital(one_line(tag, TAG_MAX)) }
+    Nudge { tag: if t.len() > 0 { t } else { "Health" }, rule: rule.clone(), text: capital(one_line(text, TEXT_MAX)), last: now }
+}
+
+/// None when a line is not one of ours, so a file that got damaged is never written over.
+pub fn read_nudges(file: str) -> Option<Vec<Nudge>> {
+    let out: Vec<Nudge> = Vec.new()
+    for line in file.split("\n") {
+        if line.len() == 0 { continue }
+        let p = line.split("\t")
+        if p.len() != 5 || p[0].len() == 0 || rule_words(p[1]).len() == 0 || (p[2] != "on" && p[2] != "off") { return .None }
+        out.push(Nudge { tag: p[0].clone(), rule: p[1].clone(), on: p[2] == "on", last: long_number(p[3]), text: p[4].clone() })
+    }
+    .Some(out)
+}
+
+pub fn write_nudges(all: Vec<Nudge>) -> str {
+    let out = ""
+    for n in all { out.push("${n.tag}\t${n.rule}\t${if n.on { "on" } else { "off" }}\t${n.last}\t${n.text}\n") }
+    out
+}
+
+/// "Water, every 3 hours" for the list.
+pub fn nudge_row(n: Nudge) -> str {
+    let name = nudge_name(n.tag)
+    if n.text.len() > 0 && n.tag == "Health" { return n.text.clone() }
+    if n.text.len() > 0 { "${name}: ${n.text}" } else { name }
+}
+
+priv const DAY_MIN: i64 = 1440
+/// "Every 3 hours" stays inside the day: from 8 in the morning to 9 in the evening.
+priv const FROM_MIN: i64 = 480
+priv const TO_MIN: i64 = 1260
+/// A nudge for a time of the day still counts this long after, for a Mac that was asleep.
+priv const LATE_MIN: i64 = 240
+/// Two nudges never come closer together than this.
+priv const APART_MIN: i64 = 10
+
+priv fn kind_of(word: str) -> str {
+    match word {
+        "water" | "drink" | "hydrate" => "water"
+        "move" | "stretch" | "stand" | "walk" => "move"
+        "meditate" | "meditation" | "breathe" => "calm"
+        "break" | "breaks" | "rest" => "break"
+        "fitness" | "run" | "exercise" | "workout" => "fitness"
+        _ => ""
+    }
+}
+
+priv const FILLERS: [str; 35] = ["remind", "nudge", "nudging", "nudges", "ask", "tell", "notify", "me", "to", "for", "a", "an", "the", "at", "every", "each", "day", "daily", "and", "some", "my", "about", "take", "have", "go", "up", "in", "of", "glass", "set", "turn", "stop", "off", "reminder", "reminders"]
+
+priv fn part_of_day(word: str) -> i64 {
+    match word {
+        "morning" => 420
+        "noon" => 720
+        "afternoon" => 900
+        "evening" => 1110
+        "night" => 1290
+        _ => -1
+    }
+}
+
+priv fn number_of(word: str) -> i64 {
+    let names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+    for i in 0..names.len() { if word == names[i] { return i.to_i64() + 1 } }
+    match word { "fifteen" => return 15, "twenty" => return 20, "thirty" => return 30, "forty" => return 40, "ninety" => return 90, _ => () }
+    if word.len() == 0 || word.len() > 4 { return -1 }
+    let n: i64 = 0
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        if b < 48 || b > 57 { return -1 }
+        n = n * 10 + (b.to_i64() - 48)
+    }
+    n
+}
+
+/// "7", "7:30", "7am" and "7:30pm" as [hour, minute, 0 for nothing said, 1 for am, 2 for pm].
+priv fn clock_of(word: str) -> Option<[i64; 3]> {
+    let half: i64 = if word.ends_with("am") { 1 } else if word.ends_with("pm") { 2 } else { 0 }
+    let left = if half > 0 { word[0..(word.len() - 2)].clone() } else { word.clone() }
+    let p = left.split(":")
+    if p.len() > 2 { return .None }
+    let h = number_of(p[0])
+    let m = if p.len() == 2 { if p[1].len() == 2 { number_of(p[1]) } else { -1 } } else { 0 }
+    if h < 0 || h > 23 || m < 0 || m > 59 || (half > 0 && (h == 0 || h > 12)) { return .None }
+    .Some([h, m, half])
+}
+
+/// [ready tag or "", rule]. Strict: every word must be one that a nudge is made of, so "every morning send the water bill" stays a task.
+priv fn nudge_words(said: str) -> Option<[str; 2]> {
+    let kind = ""
+    let every = false
+    let off = false
+    let part: i64 = -1
+    let count: i64 = -1
+    let unit: i64 = 0
+    let half_hour = false
+    let hour: i64 = -1
+    let minute: i64 = 0
+    let half: i64 = 0
+    for word in said.replace(",", " ").replace(".m.", "m").replace("-", " ").split(" ") {
+        if word.len() == 0 { continue }
+        let k = kind_of(word)
+        if k.len() > 0 {
+            if kind.len() > 0 && kind != k { return .None }
+            kind = k
+            continue
+        }
+        if word == "every" || word == "each" || word == "daily" { every = true }
+        if word == "stop" || word == "off" { off = true }
+        if part_of_day(word) >= 0 {
+            part = part_of_day(word)
+            continue
+        }
+        if word == "hour" || word == "hours" || word == "hr" || word == "hrs" {
+            unit = 60
+            continue
+        }
+        if word == "minute" || word == "minutes" || word == "min" || word == "mins" {
+            unit = 1
+            continue
+        }
+        if word == "half" {
+            half_hour = true
+            continue
+        }
+        if word == "am" {
+            half = 1
+            continue
+        }
+        if word == "pm" {
+            half = 2
+            continue
+        }
+        let plain = false
+        for f in FILLERS { if word == f { plain = true } }
+        if plain { continue }
+        match clock_of(word) {
+            .Some(c) => {
+                if hour >= 0 { return .None }
+                hour = c[0]
+                minute = c[1]
+                if c[2] > 0 { half = c[2] }
+            }
+            .None => {
+                // "Every 45 minutes": too big for an hour of the day.
+                let n = number_of(word)
+                if n < 0 || count >= 0 { return .None }
+                count = n
+            }
+        }
+    }
+    // "Stop the run" is about a run, not about its nudge.
+    let named = said.contains("nudg") || said.contains("reminder")
+    if off { return if !named || every || hour >= 0 || unit > 0 { .None } else { .Some([kind, "off"]) } }
+    // Once only is a task, not a nudge.
+    if !every { return .None }
+    if unit > 0 {
+        if part >= 0 || half > 0 || minute > 0 { return .None }
+        let n = if hour >= 0 { hour } else if count >= 0 { count } else { 1 }
+        let all = if half_hour {
+            // "Every half hour" is 30 minutes, "every hour and a half" is 90.
+            if unit != 60 { return .None }
+            if said.contains("and a half") { n * 60 + 30 } else if hour < 0 && count < 0 { 30 } else { return .None }
+        } else {
+            n * unit
+        }
+        if all < 15 || all > 720 { return .None }
+        return .Some([kind, "every ${all}"])
+    }
+    if count >= 0 || half_hour { return .None }
+    // "Drink water every day": a nudge, but when? The rule stays empty, and the box asks.
+    if hour < 0 { return if part >= 0 { .Some([kind, "at ${part}"]) } else { .Some([kind, ""]) } }
+    // "Every night at 12" is midnight, and at 1 it is still night.
+    if part == 1290 && half == 0 && (hour == 12 || hour <= 4) { return .Some([kind, "at ${hour % 12 * 60 + minute}"]) }
+    if half > 0 && hour > 12 { return .None }
+    // "At 5" is the afternoon, "at 7" the morning, unless they said which.
+    let late = half == 2 || (half == 0 && (part >= 720 || (part < 0 && hour >= 1 && hour <= 6)))
+    let h = if late && hour < 12 { hour + 12 } else if half == 1 && hour == 12 { 0 } else { hour }
+    .Some([kind, "at ${h * 60 + minute}"])
+}
+
+/// "every 2 hours" or "every day at 9 pm", as typed in the box.
+pub fn rule_from(said: str) -> str {
+    let low = norm(said)
+    let words = if low.starts_with("every") || low.starts_with("each") || low.starts_with("daily") { low } else if low.starts_with("at ") { "every day ${low}" } else { "every day at ${low}" }
+    match nudge_words(words) { .Some(w) => if w[0].len() == 0 && w[1] != "off" { w[1].clone() } else { "" }, .None => "" }
+}
+
+/// A nudge said in one go: "every 3 hours ask me for water", or with own words: "nudge me to take my vitamins every day at 9".
+/// The rule is "off" for "stop water nudges".
+pub fn nudge_ask(heard: str) -> Option<Nudge> {
+    match nudge_words(norm(heard)) {
+        .Some(w) => if w[0].len() > 0 { return .Some(Nudge { tag: w[0].clone(), rule: w[1].clone() }) }
+        .None => ()
+    }
+    let low = norm(heard)
+    for lead in ["nudge me to ", "nudge me about ", "nudge me for ", "ask me to ", "ask me about ", "ask me for ", "remind me to ", "remind me about "] {
+        if low.starts_with(lead) {
+            let rest = low[lead.len()..low.len()].clone()
+            for mark in [" every ", " each ", " daily"] {
+                let cut = rest.split(mark)
+                if cut.len() < 2 { continue }
+                let tail = cut[cut.len() - 1].clone()
+                let what = rest[0..(rest.len() - tail.len() - mark.len())].clone()
+                let rule = rule_from("${bare(mark)} ${tail}")
+                let open = bare("${bare(mark)} ${tail}") == "every day" || bare("${bare(mark)} ${tail}") == "daily"
+                if (rule.len() > 0 || open) && bare(what).len() > 0 { return .Some(new_nudge("Health", rule, what, 0)) }
+            }
+        }
+        let cut = low.split(" ${lead}")
+        if cut.len() == 2 && low.starts_with("every") {
+            let rule = rule_from(cut[0])
+            if rule.len() > 0 && bare(cut[1]).len() > 0 { return .Some(new_nudge("Health", rule, cut[1], 0)) }
+        }
+    }
+    // "Nudge me every 20 minutes to look away"
+    for lead in ["nudge me every ", "ask me every ", "remind me every "] {
+        if !low.starts_with(lead) { continue }
+        let rest = low[lead.len()..low.len()].clone()
+        for mark in [" to ", " about "] {
+            let cut = rest.split(mark)
+            if cut.len() < 2 { continue }
+            let rule = rule_from("every ${cut[0]}")
+            let what = rest[(cut[0].len() + mark.len())..rest.len()].clone()
+            if rule.len() > 0 && bare(what).len() > 0 { return .Some(new_nudge("Health", rule, what, 0)) }
+        }
+    }
+    .None
+}
+
+priv fn rule_number(rule: str, lead: str) -> i64 {
+    if !rule.starts_with(lead) { return -1 }
+    number_of(rule[lead.len()..rule.len()])
+}
+
+pub fn nudge_name(kind: str) -> str {
+    match kind { "water" => "Water", "move" => "Move", "calm" => "Meditate", "break" => "Break", "fitness" => "Fitness", _ => kind.clone() }
+}
+
+/// "every 3 hours" or "every day at 7:30 AM". Empty for anything else.
+pub fn rule_words(rule: str) -> str {
+    let n = rule_number(rule, "every ")
+    if n > 0 {
+        if n == 60 { return "every hour" }
+        return if n % 60 == 0 { "every ${n / 60} hours" } else { "every ${n} minutes" }
+    }
+    let t = rule_number(rule, "at ")
+    if t < 0 || t >= DAY_MIN { return "" }
+    let h = t / 60
+    let m = t % 60
+    let shown = if h % 12 == 0 { 12 } else { h % 12 }
+    "every day at ${shown}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+/// The nudge to send now, by its place in the list. Only while the person is there, and never two close together:
+/// `shown` is when the last one came. When more than one is due, a time of the day goes first, then the longest waiting.
+pub fn nudge_now(all: Vec<Nudge>, shown: i64, now: i64, there: bool) -> Option<u64> {
+    if !there || (shown <= now && now - shown < APART_MIN) { return .None }
+    let day = now / DAY_MIN * DAY_MIN
+    let minute = now - day
+    for i in 0..all.len() {
+        let at = rule_number(all[i].rule, "at ")
+        if !all[i].on || at < 0 { continue }
+        // Late counts past midnight too, and a clock that was wrong and is right again must not silence it.
+        let due = if minute >= at { day + at } else { day - DAY_MIN + at }
+        if now - due < LATE_MIN && (all[i].last < due || all[i].last > now) { return .Some(i) }
+    }
+    if minute < FROM_MIN || minute >= TO_MIN { return .None }
+    let best: Option<u64> = .None
+    let most: i64 = -1
+    for i in 0..all.len() {
+        let every = rule_number(all[i].rule, "every ")
+        if !all[i].on || every <= 0 { continue }
+        // A clock that was wrong and is right again must not silence it.
+        let over = if all[i].last > now { 0 } else { now - all[i].last - every }
+        if over >= 0 && over > most {
+            most = over
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Lines of "kind<TAB>minute": what the person said they did.
+pub fn with_habit(log: str, kind: str, now: i64) -> str {
+    let out = ""
+    for line in log.split("\n") {
+        let p = line.split("\t")
+        // A month is enough to know what is usual.
+        if p.len() == 2 && now - long_number(p[1]) < 30 * DAY_MIN { out.push("${line}\n") }
+    }
+    out.push("${kind}\t${now}\n")
+    out
+}
+
+pub fn long_number(s: str) -> i64 {
+    let n: i64 = 0
+    if s.len() == 0 || s.len() > 11 { return 0 }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return 0 }
+        n = n * 10 + (b.to_i64() - 48)
+    }
+    n
+}
+
+/// How long ago this was done, in minutes; a month when it never was.
+priv fn since(log: str, kind: str, now: i64) -> i64 {
+    let best = 30 * DAY_MIN
+    for line in log.split("\n") {
+        let p = line.split("\t")
+        if p.len() != 2 || p[0] != kind { continue }
+        let ago = now - long_number(p[1])
+        if ago >= 0 && ago < best { best = ago }
+    }
+    best
+}
+
+/// On how many of the last 14 days it was done within an hour of this time.
+priv fn usual_days(log: str, kind: str, now: i64) -> u64 {
+    let days: Vec<i64> = Vec.new()
+    for line in log.split("\n") {
+        let p = line.split("\t")
+        if p.len() != 2 || p[0] != kind { continue }
+        let t = long_number(p[1])
+        let ago = now / DAY_MIN - t / DAY_MIN
+        if ago < 1 || ago > 14 { continue }
+        let off = now % DAY_MIN - t % DAY_MIN
+        if off <= 60 && off >= -60 && !days.contains(ago) { days.push(ago) }
+    }
+    days.len()
+}
+
+/// What the pet brings up when the box opens: [kind, "usual" or ""]. First what the person usually does about now,
+/// then a break after a long sitting, then what fits the time of the day. "quiet" is a friendly line and no request.
+pub fn pet_topic(log: str, now: i64, sitting: i64, has_fitness: bool) -> [str; 2] {
+    let minute = now % DAY_MIN
+    let best = ""
+    let most: u64 = 2
+    for kind in NUDGE_KINDS {
+        let n = usual_days(log, kind, now)
+        let today = since(log, kind, now) <= minute
+        if n > most && !today && (kind != "fitness" || has_fitness) {
+            most = n
+            best = kind.clone()
+        }
+    }
+    if best.len() > 0 { return [best, "usual"] }
+    if sitting >= 90 && since(log, "break", now) > 60 && since(log, "move", now) > 60 { return ["break", ""] }
+    let kind = if minute < 300 || minute >= 1290 { "quiet" }
+        else if minute < 540 { "calm" }
+        else if minute < 720 { "water" }
+        else if minute < 1020 { "move" }
+        else { "fitness" }
+    if kind == "quiet" || (kind == "fitness" && !has_fitness) { return ["quiet", ""] }
+    // Asked for already: once a day for these two, every two hours for the others.
+    let done = if kind == "calm" || kind == "fitness" { since(log, kind, now) <= minute } else { since(log, kind, now) < 120 }
+    [if done { "quiet" } else { kind }, ""]
+}

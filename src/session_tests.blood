@@ -44,8 +44,27 @@ test "a stuck key stops recording by itself" {
 
 test "it never records before the engine is ready" {
     let s = Session {}
-    assert step(mut s, Event.KeyDown, 10) == Act.ShowLoading
+    assert step(mut s, Event.KeyDown, 10) == Act.ShowMenu
     assert step(mut s, Event.KeyUp, 900) == Act.Nothing
+    let d = Session {}
+    assert step(mut d, Event.DictateDown, 10) == Act.ShowLoading
+}
+
+test "hearing nothing keeps the menu open" {
+    let s = ready()
+    let _ = step(mut s, Event.KeyDown, 1000)
+    let _ = step(mut s, Event.KeyUp, 2000)
+    assert step(mut s, Event.TextFailed, 2300) == Act.ShowNothingHeard
+    assert s.phase == Phase.Menu
+    assert step(mut s, Event.Tick, 2300 + SHOW_MS) == Act.Nothing
+    // Talking again needs one press, not two.
+    assert step(mut s, Event.KeyDown, 9000) == Act.StartMic
+    // While dictating there is no menu to keep.
+    let d = ready()
+    let _ = step(mut d, Event.DictateDown, 1000)
+    let _ = step(mut d, Event.KeyUp, 2000)
+    assert step(mut d, Event.TextFailed, 2300) == Act.ShowNothingHeard
+    assert d.phase == Phase.Showing
 }
 
 test "any order of events: the mic is only open while listening" (seed: u64, mut t: std.Tape) {

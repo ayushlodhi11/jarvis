@@ -31,8 +31,13 @@ pub enum Ask {
     Help
     /// Which shortcut, and the new keys as said.
     SetKeys(str, str)
-    Nudge
+    /// The health nudges, all of them on or off, and a new one.
+    Health
     NudgeSet(bool)
+    SetNudge(Nudge)
+    /// Choose a pet, or give it a name.
+    Pets
+    PetName(str)
     /// "set", "now", "off", "restore" or "" for how it stands.
     Backup(str)
     /// Who fixes text and answers: "mac" (gets the local model), "claude", "codex", or "" to choose.
@@ -195,8 +200,17 @@ pub fn understand(heard: str) -> Ask {
         }
     }
     for what in ["help", "help me", "show help", "what can you do", "what can i say", "what can i ask"] { if cmd == what { return Ask.Help } }
-    if cmd == "morning nudge" || cmd == "nudge me" { return Ask.Nudge }
-    for what in ["morning nudge", "the morning nudge", "morning nudges"] {
+    for what in ["nudge me", "health", "my health", "health nudges", "my nudges", "nudges", "show nudges", "show my nudges", "add a nudge", "set a nudge", "new nudge"] { if cmd == what { return Ask.Health } }
+    for what in ["my pet", "pets", "pet", "change pet", "change my pet", "choose pet", "choose my pet"] { if cmd == what { return Ask.Pets } }
+    match after(heard, ["name my pet", "call my pet", "rename my pet to", "rename my pet"]) {
+        .Some(name) => if name.len() > 0 { return Ask.PetName(name) }
+        .None => ()
+    }
+    match nudge_ask(heard) {
+        .Some(n) => return Ask.SetNudge(n)
+        .None => ()
+    }
+    for what in ["nudges", "the nudges", "all nudges", "my nudges", "health nudges", "morning nudge", "the morning nudge"] {
         if cmd == "turn off ${what}" || cmd == "stop ${what}" { return Ask.NudgeSet(false) }
         if cmd == "turn on ${what}" { return Ask.NudgeSet(true) }
     }
@@ -322,7 +336,7 @@ pub fn lesson(said: str, meant: Ask) -> Option<str> {
         .Usage => .Some("my usage\t${s}")
         .Fitness => .Some("my fitness\t${s}")
         .Help => .Some("help\t${s}")
-        .Nudge => .Some("nudge me\t${s}")
+        .Health => .Some("nudge me\t${s}")
         _ => .None
     }
 }
