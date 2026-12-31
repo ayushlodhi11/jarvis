@@ -846,6 +846,14 @@ priv fn first_choice(mut a: App) needs { Mac } {
 /// Sends the text in `a.asked` to whoever does the fixing.
 priv fn fix_with(mut a: App) needs { Mac } {
     let who = writer(a)
+    let going = Mac.fetch_state(0)
+    if who == "" && a.waits_here && a.waiting.len() > 0 && going > 0 && going < 200 && a.waiting.len() + a.asked.len() < MAX_FIX_BYTES {
+        // The model is still on its way: this text joins the one that already waits.
+        a.in_place = false
+        a.waiting = "${a.waiting}\n${a.asked}"
+        say("Kept with your other text. I fix both when the model is ready, ${if going > 100 { 100 } else { going }}% now.", false)
+        return
+    }
     if who == "" {
         a.in_place = false
         choose_writer(mut a, "Fixing text needs an AI.")
