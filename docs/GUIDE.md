@@ -160,7 +160,7 @@ Days it knows: today, tonight, tomorrow, the day after tomorrow, Friday, next we
 
 ### My day
 
-Say "my day" to see what you did today. Finished tasks and your fitness show up by themselves.
+Say "my day" to see what you did today. Finished tasks show up by themselves. After "my fitness", what to do today is on top, and it is in what you share.
 
 <img src="pictures/day.png" alt="A sample day: a finished task, fitness, a note and a quote" width="560">
 
@@ -229,9 +229,20 @@ Once a day, between 6 and 11 in the morning, NudgeOS gives you one short line to
 |---|---|
 | "nudge me" | a nudge now |
 | "turn off the morning nudge" | stops the daily one; "turn on" brings it back |
-| "my fitness" | your running challenges: done, left, and kilometres a day |
+| "my fitness" | what to do today, then your challenges: done, left, and kilometres a day |
 
-<img src="pictures/fitness.png" alt="A sample challenge: 35.5 of 60 km" width="560">
+<img src="pictures/fitness.png" alt="What to do today, then a sample challenge: 35.5 of 60 km" width="560">
+
+The first line is your plan for today. It comes from the challenge that ends first, what you did in the last 7 and 30 days, and what is left:
+
+| It sees | It says |
+|---|---|
+| you can still make it | "Today: 5 km, then 19.5 to go." |
+| too much for one day | "Today: 7.5 km. All 14.4 would be too much for one day: your usual is 5.9." |
+| you moved today | "3 km more", or "today is done" |
+| nothing lately | "Today: 2 km. Start small." |
+
+"Usual" is your average on the days you moved. A plan above your usual is never more than you did in one day lately, or a quarter more than usual. The numbers are counted on your Mac, not by a model. If something hurts, rest.
 
 "My fitness" needs [GoRun and Strava](#optional-fitness-with-gorun-and-strava). NudgeOS does not read Apple Health and gives no medical advice.
 
@@ -364,7 +375,7 @@ Do this, and you should see that. Use made-up details.
 | # | Do this | You should see |
 |---|---|---|
 | 26 | Say "my fitness" without GoRun | how to connect it |
-| 27 | Say "my fitness" with GoRun | each challenge, done and left |
+| 27 | Say "my fitness" with GoRun | "Today: … km" first, then each challenge, done and left |
 | 28 | Say "code for GitHub" without `op` | what to install |
 | 29 | Say "nudge me" | one line to get you moving |
 | 30 | Say "shortcut for tasks is control option J", press ⌃⌥J | your tasks |

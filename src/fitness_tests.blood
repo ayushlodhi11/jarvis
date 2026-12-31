@@ -4,7 +4,7 @@ priv const SAMPLE: str = "C\tc1\tSample month\t100\tkm\tdistance\t2026-12-01\t20
 
 test "distance is counted once, by day and sport" {
     let today = day_number("2026-12-30")
-    assert fitness_report(SAMPLE, today, 12) == .Some("Sample month\n  85.6 of 100 km, 14.4 km left\n  2 days: 7.2 km a day\n  The group shares this goal; this is your own part.")
+    assert fitness_report(SAMPLE, today, 12) == .Some("Today: 7.5 km, then 6.9 to go. Nothing in 7 days, 85.6 km in 30.\n\nSample month\n  85.6 of 100 km, 14.4 km left\n  2 days: 7.2 km a day\n  The group shares this goal; this is your own part.")
     match fitness_report(SAMPLE, today, 22) { .Some(t) => assert t.contains("Tomorrow is the last day."), .None => assert false }
     match fitness_report("${SAMPLE}\nA\ta9\t2026-12-05\tRun\t14360", today, 12) { .Some(t) => assert t.contains("100 of 100 km. Done!"), .None => assert false }
 }
@@ -29,4 +29,54 @@ test "what the security check found" {
     v.push(Secret { name: "Mum passport number", value: "2" })
     assert exact_secret(v, "passport") == .None && exact_secret(v, "mum passport number") == .Some(0)
     assert understand("My fitness.") == Ask.Fitness && understand("my challenges") == Ask.Fitness
+}
+
+priv fn ran(days: Vec<[i64; 2]>, today: i64) -> str {
+    let out = ""
+    for i in 0..days.len() { out.push("A\tx${i}\t${iso_day(today - days[i][0])}\tRun\t${days[i][1]}\n") }
+    out
+}
+
+test "what to do today comes from the last days and what is left" {
+    let t = day_number("2026-12-31")
+    let some = "R\t2026-12-02\n${ran([[2, 4000], [4, 5000], [12, 6000]], t)}"
+    // metres done today, metres left, days left, hour, the line
+    assert today_line(some, "Run,Walk", t, t - 29, 14360, 3, 9) == "Today: 5 km, then 9.4 to go. 9 km in 7 days, 15 in 30."
+    assert today_line(some, "Run", t, t - 29, 14360, 1, 9) == "Today: 6.5 km. All 14.4 would be too much for one day: your usual is 5. 9 km in 7 days, 15 in 30."
+    assert today_line(some, "Run", t, t - 29, 1100000, 2, 9) == "Today: 6.5 km. The goal needs 550 a day, which is too much: your usual is 5. 9 km in 7 days, 15 in 30."
+    assert today_line(some, "Run", t, t - 29, 1500, 3, 9) == "Today: 1.5 km, and the goal is done. 9 km in 7 days, 15 in 30."
+    assert today_line(some, "Run", t, t - 29, 0, 1, 9) == "Goal done. Today: 5 km to keep it going. 9 km in 7 days, 15 in 30."
+    assert today_line(some, "Run", t, t - 29, 14360, 2, 22) == "Tomorrow: 6.5 km. 9 km in 7 days, 15 in 30."
+    // Some of it, or all of it, is done today already.
+    assert today_line("${some}A\tn\t2026-12-31\tRun\t3000", "Run", t, t - 29, 14360, 3, 18) == "Today: 3 km more, then 11.4 to go. 12 km in 7 days, 18 in 30."
+    assert today_line("${some}A\tn\t2026-12-31\tRun\t7000", "Run", t, t - 29, 14000, 3, 18) == "7 km today, so today is done. 14 km to go. 16 km in 7 days, 22 in 30."
+    // Nothing lately: a small start. Another sport does not count.
+    assert today_line(some, "Swim", t, t - 29, 30000, 10, 9) == "Today: 2 km. Start small. Nothing in 30 days."
+    assert today_line(ran([[12, 6000]], t), "Run", t, t - 29, 9000, 3, 9) == "Today: 3 km, then 6 to go. Nothing in 7 days, 6 km in 30."
+    // Less than a month was read: it says how many days.
+    assert today_line(ran([[2, 4000]], t), "Run", t, t - 4, 9000, 3, 9) == "Today: 3 km, then 6 to go. 4 km in 5 days."
+}
+
+test "the line is about the challenge closest to done" {
+    let today = day_number("2026-12-30")
+    let year = "C\tc3\tSample year\t1200\tkm\tdistance\t2026-01-01\t2026-12-31\trace\tRun,Walk"
+    let read = SAMPLE.replace("R\t2026-12-01", "R\t2026-01-01")
+    for both in ["${year}\n${read}", "${read}\n${year}"] {
+        match fitness_report(both, today, 12) { .Some(t) => assert t.starts_with("Today: 7.5 km, then 6.9 to go. Nothing in 7 days, 85.6 km in 30.\n\nSample "), .None => assert false }
+    }
+    // A challenge that ends today decides today, also when another one asks for less.
+    let later = year.replace("2026-01-01\t2026-12-31", "2026-12-01\t2027-11-30")
+    for both in ["${later}\n${SAMPLE}", "${SAMPLE}\n${later}"] {
+        match fitness_report(both, today + 1, 12) { .Some(t) => assert t.starts_with("Today: 14.4 km, and the goal is done. Nothing in 7 days, 85.6 km in 30."), .None => assert false }
+    }
+    // A finished one speaks only when none is open.
+    let extra = "A\ta9\t2026-12-05\tRun\t14360"
+    match fitness_report("${SAMPLE}\n${extra}", today, 12) { .Some(t) => assert t.starts_with("Goal done. Today: 5 km to keep it going. Nothing in 7 days, 100 km in 30."), .None => assert false }
+    for both in ["${later}\n${SAMPLE}\n${extra}", "${SAMPLE}\n${later}\n${extra}"] {
+        match fitness_report(both, today, 12) { .Some(t) => assert !t.contains("Goal done"), .None => assert false }
+    }
+    // Nothing is said about a distance that was not read, or a goal it cannot count.
+    match fitness_report("${SAMPLE}\nM", today, 12) { .Some(t) => assert t.starts_with("Sample month\n"), .None => assert false }
+    match fitness_report(SAMPLE.replace("km\tdistance", "hours\ttime"), today, 12) { .Some(t) => assert t.starts_with("Sample month\n"), .None => assert false }
+    assert fitness_question("2026-12-30", "2026-12-01").contains("earliest date among 2026-12-01 and those startDates")
 }

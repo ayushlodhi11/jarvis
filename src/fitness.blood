@@ -9,8 +9,9 @@ namespace nudgeos
 
 pub const FITNESS_SETUP: str = "To see your challenges here, once:\n1. Open go-run.pages.dev, connect with Strava and join a challenge.\n2. Connect Strava in Claude: Settings, Connectors.\n3. In Terminal: claude mcp add -s user -t http gorun https://go-run.pages.dev/mcp\n4. Then: claude mcp login gorun"
 
-pub fn fitness_question(today: str) -> str {
-    "Today is ${today}. Call the gorun list_my_memberships tool. Call gorun get_challenge once for each approved challenge with startDate on or before today and endDate on or after today. Then call the Strava list_activities tool with range_start set to the earliest of those startDates plus T00:00:00, range_end ${today}T23:59:59 and first 50. While has_next_page is true, call it again with after set to end_cursor. Then reply only: ok"
+/// It also reads the last 30 days, so today can be planned from what is usual.
+pub fn fitness_question(today: str, month_ago: str) -> str {
+    "Today is ${today}. Call the gorun list_my_memberships tool. Call gorun get_challenge once for each approved challenge with startDate on or before today and endDate on or after today. Then call the Strava list_activities tool with range_start set to the earliest date among ${month_ago} and those startDates, plus T00:00:00, range_end ${today}T23:59:59 and first 50. While has_next_page is true, call it again with after set to end_cursor. Then reply only: ok"
 }
 
 pub fn whole(s: str) -> i64 {
@@ -30,6 +31,58 @@ pub fn km(metres: i64, up: bool) -> str {
     if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
 }
 
+/// Up to the next half kilometre: "4.5", not "4.37".
+priv fn half(metres: i64) -> i64 { (metres + 499) / 500 * 500 }
+
+/// What to do today, from the challenge and what was really done lately. Two short sentences: today, then the last days.
+/// left: metres to the goal, 0 when it is done. days: how many can still be used, today too, unless it is late.
+/// When the goal needs more than this person does, by their usual and their longest day lately, today is a little more than
+/// usual, and never the whole rest at once.
+pub fn today_line(raw: str, sports: str, today: i64, read_from: i64, left: i64, days: i64, hour: u64) -> str {
+    let span = if today - read_from + 1 < 30 { today - read_from + 1 } else { 30 }
+    let short = if span < 7 { span } else { 7 }
+    let now = distance(raw, today, today, sports)
+    let week = distance(raw, today - short + 1, today, sports)
+    let month = distance(raw, today - span + 1, today, sports)
+    let active: i64 = 0
+    let longest: i64 = 0
+    for back in 1..span {
+        let d = distance(raw, today - back, today - back, sports)
+        if d < 100 { continue }
+        active += 1
+        if d > longest { longest = d }
+    }
+    let usual = if active == 0 { 0 } else { (month - now) / active }
+    let normal = if active == 0 { 2000 } else { half(usual * 5 / 4) }
+    let late = hour >= 21
+    let last = late && days == 1
+    // Late in the evening the days left start tomorrow, so what was done today is already counted.
+    let part = (left + (if late { 0 } else { now }) + days - 1) / days
+    let can = part <= normal || part <= longest
+    let lately = if month < 100 { "Nothing in ${span} days." }
+        else if week < 100 { "Nothing in ${short} days, ${km(month, false)} km in ${span}." }
+        else if month == week { "${km(week, false)} km in ${short} days." }
+        else { "${km(week, false)} km in ${short} days, ${km(month, false)} in ${span}." }
+    if left <= 0 {
+        if now >= 100 { return "Goal done, and you moved today. ${lately}" }
+        let easy = if normal > 5000 { 5000 } else { normal }
+        return "Goal done. ${if late { "Tomorrow" } else { "Today" }}: ${km(easy, true)} km to keep it going. ${lately}"
+    }
+    let all = left + (if late { 0 } else { now })
+    let aim = if !can || last { normal } else if part < 2000 { 2000 } else { half(part) }
+    if aim > all { aim = all }
+    if late { return "Tomorrow: ${km(aim, true)} km. ${lately}" }
+    if now >= aim { return "${km(now, false)} km today, so today is done. ${km(left, true)} km to go. ${lately}" }
+    let go = "Today: ${km(aim - now, true)} km${if now >= 100 { " more" } else { "" }}"
+    if can {
+        if aim >= all { return "${go}, and the goal is done. ${lately}" }
+        return "${go}, then ${km(all - aim, true)} to go. ${lately}"
+    }
+    if active == 0 { return "${go}. Start small. ${lately}" }
+    let why = if days == 1 { "All ${km(part, true)} would be too much for one day" } else { "The goal needs ${km(part, true)} a day, which is too much" }
+    "${go}. ${why}: your usual is ${km(usual, false)}. ${lately}"
+}
+
 /// None when no challenge came back: then the setup steps are shown.
 pub fn fitness_report(raw: str, today: i64, hour: u64) -> Option<str> {
     let read_from = NO_DAY
@@ -43,6 +96,10 @@ pub fn fitness_report(raw: str, today: i64, hour: u64) -> Option<str> {
         if p[0] == "M" { more = true }
     }
     let out = ""
+    // The line on top is about the open challenge that ends first, then the one closest to done. A finished one speaks when none is open.
+    let top = ""
+    let ends = NO_DAY
+    let best: i64 = -1
     for line in raw.split("\n") {
         let p = line.split("\t")
         if p[0] != "C" || p.len() != 10 { continue }
@@ -64,18 +121,26 @@ pub fn fitness_report(raw: str, today: i64, hour: u64) -> Option<str> {
         out.push("  ${km(done, false)} of ${p[3]} km")
         if done >= goal {
             out.push(". Done!")
+            if ends == NO_DAY { top = today_line(raw, p[9], today, read_from, 0, 1, hour) }
             continue
         }
         // Late in the evening, today is no longer a day to plan with, unless it is the last one.
         let days = end - today + 1
         if hour >= 21 && days > 1 { days -= 1 }
         let left = goal - done
+        let a_day = (left + days - 1) / days
+        let part = done * 1000 / goal
+        if ends == NO_DAY || end < ends || (end == ends && part > best) {
+            ends = end
+            best = part
+            top = today_line(raw, p[9], today, read_from, left, days, hour)
+        }
         out.push(", ${km(left, true)} km left\n  ")
         if days == 1 { out.push(if hour >= 21 && end > today { "Tomorrow is the last day." } else { "This is the last day." }) }
-        else { out.push("${days} days: ${km((left + days - 1) / days, true)} km a day") }
+        else { out.push("${days} days: ${km(a_day, true)} km a day") }
         if p[8] == "collaborative" { out.push("\n  The group shares this goal; this is your own part.") }
     }
-    if out.len() == 0 { .None } else { .Some(out) }
+    if out.len() == 0 { .None } else if top.len() == 0 { .Some(out) } else { .Some("${top}\n\n${out}") }
 }
 
 priv fn distance(raw: str, start: i64, end: i64, sports: str) -> i64 {

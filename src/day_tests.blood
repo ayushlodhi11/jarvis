@@ -9,6 +9,18 @@ test "a day is kept and shared" {
     assert day_text(day_items(log, "2027-01-05"), "5 Jan") == "My day, 5 Jan\n\nDone\n- Call the bank\n\nFitness\n- Run 100: 65 of 100 km, 35 km left\n- Walk: Goal: 9 hours\n\nNotes\n- Ship the update\n\nQuote\n“Less, but better”"
 }
 
+test "what to do today is on top, once, and is shared" {
+    let report = "Today: 7.5 km, then 30 to go. 12 km in 7 days, 62.5 in 30.\n\nRun 100\n  62.5 of 100 km, 37.5 km left\n  5 days: 7.5 km a day"
+    let log = with_fitness(day_line("2027-01-05", "note", "Hello"), "2027-01-05", "Old line.\n\nRun 100\n  60 of 100 km, 40 km left\n  5 days: 8 km a day")
+    log = with_fitness(log, "2027-01-05", report)
+    let items = day_items(log, "2027-01-05")
+    assert items.len() == 3 && to_share(items).len() == 3
+    assert day_text(items, "5 Jan") == "My day, 5 Jan\nToday: 7.5 km, then 30 to go. 12 km in 7 days, 62.5 in 30.\n\nFitness\n- Run 100: 62.5 of 100 km, 37.5 km left\n\nNotes\n- Hello"
+    assert without_kind(items, "spark").len() == 2
+    // Without one, the old one goes too.
+    assert day_items(with_fitness(log, "2027-01-05", "Run 100\n  Goal: 100 km. I could not read all."), "2027-01-05").len() == 2
+}
+
 test "words for my day, notes, updates and fixing" {
     assert understand("my day") == Ask.Day("") && understand("What did I do yesterday?") == Ask.Day("yesterday") && understand("share my day") == Ask.Day("share")
     assert understand("note: ship the update") == Ask.Keep("note", "ship the update") && understand("quote less, but better") == Ask.Keep("quote", "less, but better")

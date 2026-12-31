@@ -18,22 +18,30 @@ pub fn day_items(log: str, day: str) -> Vec<[str; 2]> {
     out
 }
 
-/// Fitness is a state, not an event: the newest one replaces the one from this morning.
+/// Fitness is a state, not an event: the newest one replaces the one from this morning. Its line about what to do today is a "spark".
 pub fn with_fitness(log: str, day: str, text: str) -> str {
     let out = ""
     for line in log.split("\n") {
-        if line.len() > 0 && !line.starts_with("${day}\tfitness\t") { out.push("${line}\n") }
+        if line.len() > 0 && !line.starts_with("${day}\tfitness\t") && !line.starts_with("${day}\tspark\t") { out.push("${line}\n") }
     }
     for part in text.split("\n\n") {
         let l = part.split("\n")
+        if l.len() == 1 && l[0].trim().len() > 0 { out.push(day_line(day, "spark", l[0])) }
         if l.len() > 1 { out.push(day_line(day, "fitness", "${l[0].trim()}: ${l[1].trim()}")) }
     }
+    out
+}
+
+pub fn without_kind(items: Vec<[str; 2]>, kind: str) -> Vec<[str; 2]> {
+    let out: Vec<[str; 2]> = Vec.new()
+    for i in 0..items.len() { if items[i][0] != kind { out.push([items[i][0].clone(), items[i][1].clone()]) } }
     out
 }
 
 /// The day as text to paste anywhere.
 pub fn day_text(items: Vec<[str; 2]>, name: str) -> str {
     let out = "My day, ${name}"
+    for i in 0..items.len() { if items[i][0] == "spark" { out.push("\n${items[i][1]}") } }
     for group in [["done", "Done"], ["fitness", "Fitness"], ["note", "Notes"], ["quote", "Quote"]] {
         let some = false
         for i in 0..items.len() {

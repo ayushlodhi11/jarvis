@@ -60,7 +60,7 @@ Sample data in all pictures.
 
 <img src="docs/pictures/usage.png" alt="Sample AI usage" width="560">
 
-**Health: a morning nudge, and your running challenges**
+**Health: a morning nudge, and how far to go today, from your challenge and your last 30 days**
 
 <img src="docs/pictures/nudge.png" alt="A morning nudge" width="560">
 
@@ -92,7 +92,7 @@ Nothing, unless you ask for it. The one exception is the daily check for a new v
 | picking a model to download | nothing about you: it comes from Hugging Face |
 | automatic updates, once a day | a request to GitHub for the newest version, nothing about you. Off: "turn off updates" |
 | "my usage" | a request to Claude for your own limits |
-| "my fitness" | a request to Claude, which reads your GoRun challenges and Strava activities |
+| "my fitness" | a request to Claude, which reads your GoRun challenges and at least your last 30 days of Strava activities |
 | "code for…" | whatever 1Password's own tool sends |
 
 ## Licence

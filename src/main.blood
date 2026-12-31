@@ -313,7 +313,9 @@ priv fn open_day(mut a: App, when: str) needs { Mac } {
     let rows: Vec<MenuRow> = Vec.new()
     if items.len() > 0 { rows.push(MenuRow { name: "Copy it all, ready to share", hint: "then ⌘V anywhere", run: "=share ${day}" }) }
     let fit = false
+    for i in 0..items.len() { if items[i][0] == "spark" && when != "yesterday" { rows.push(MenuRow { name: items[i][1].clone(), hint: "today", run: "=copy ${items[i][1]}" }) } }
     for i in 0..items.len() {
+        if items[i][0] == "spark" { continue }
         if items[i][0] == "fitness" { fit = true }
         if i + 12 >= items.len() { rows.push(MenuRow { name: items[i][1].clone(), hint: items[i][0].clone(), run: "=copy ${items[i][1]}" }) }
     }
@@ -334,6 +336,8 @@ priv fn open_day(mut a: App, when: str) needs { Mac } {
 
 priv fn share_day(a: App, day: i64) needs { Mac } {
     let items = day_items(load(path_of(a, "days.txt")) ?? "", iso_day(day))
+    // What to do "today" makes no sense a day later.
+    if day != Mac.today() { items = without_kind(items, "spark") }
     if items.len() == 0 {
         say("Nothing to share yet. Finish a task or add a note first.", false)
         return
@@ -1317,7 +1321,7 @@ priv fn private_step(mut a: App, w: PrivateAsk, mut list: Vec<Secret>) needs { M
 priv fn fitness(mut a: App) needs { Mac } {
     say("Reading GoRun and Strava…", false)
     let args: Vec<str> = ["-p", "--model", "haiku", "--tools", "", "--allowedTools", "mcp__gorun__list_my_memberships,mcp__gorun__get_challenge,mcp__claude_ai_Strava__list_activities", "--permission-mode", "dontAsk", "--mcp-config", "{\"mcpServers\":{\"gorun\":{\"type\":\"http\",\"url\":\"https://go-run.pages.dev/mcp\",\"oauth\":{\"scopes\":\"challenges:read membership:read\"}}}}", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--verbose", "--output-format", "stream-json"]
-    if !run_tool(mut a, Job.Fitness, "claude", args, fitness_question(iso_day(Mac.today())), "") { say("My fitness reads GoRun and Strava through Claude Code, which is not installed on this Mac.", false) }
+    if !run_tool(mut a, Job.Fitness, "claude", args, fitness_question(iso_day(Mac.today()), iso_day(Mac.today() - 29)), "") { say("My fitness reads GoRun and Strava through Claude Code, which is not installed on this Mac.", false) }
 }
 
 priv fn show_nudge(mut a: App) needs { Mac } {
