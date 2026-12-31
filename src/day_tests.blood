@@ -1,0 +1,52 @@
+namespace nudgeos
+
+test "a day is kept and shared" {
+    let log = "${day_line("2027-01-05", "done", "Call the bank")}${day_line("2027-01-05", "note", "Ship\tthe\nupdate")}${day_line("2027-01-04", "note", "old")}"
+    log = with_fitness(log, "2027-01-05", "Run 100\n  60 of 100 km, 40 km left\n  5 days: 8 km a day")
+    log = with_fitness(log, "2027-01-05", "Run 100\n  65 of 100 km, 35 km left\n  5 days: 7 km a day\n\nWalk\n  Goal: 9 hours")
+    log.push(day_line("2027-01-05", "quote", "Less, but better"))
+    assert day_items(log, "2027-01-05").len() == 5 && day_items(log, "2027-01-04").len() == 1
+    assert day_text(day_items(log, "2027-01-05"), "5 Jan") == "My day, 5 Jan\n\nDone\n- Call the bank\n\nFitness\n- Run 100: 65 of 100 km, 35 km left\n- Walk: Goal: 9 hours\n\nNotes\n- Ship the update\n\nQuote\n“Less, but better”"
+}
+
+test "words for my day, notes, updates and fixing" {
+    assert understand("my day") == Ask.Day("") && understand("What did I do yesterday?") == Ask.Day("yesterday") && understand("share my day") == Ask.Day("share")
+    assert understand("note: ship the update") == Ask.Keep("note", "ship the update") && understand("quote less, but better") == Ask.Keep("quote", "less, but better")
+    assert understand("notes are missing") == Ask.Words && understand("today was good") == Ask.Words
+    assert understand("check for updates") == Ask.Update("now") && understand("turn off updates") == Ask.Update("off")
+    assert understand("fix my text") == Ask.FixCopied && understand("fix my text i want to maek sure") == Ask.FixSpoken("i want to maek sure")
+    assert understand("fix: he go home") == Ask.FixSpoken("he go home") && understand("fix the meeting time") == Ask.Words
+}
+
+test "typed text can always be fixed" {
+    let r = menu_rows("I want to maek sure", Ask.Words, "", 20820)
+    assert r.len() == 3 && r[0].name == "Fix my text: I want to maek sure" && r[0].run == "=text I want to maek sure"
+    for t in ["i want", "what is the hieght of everest", "send it tomorow to priya", "buy milk tomorrow", "rust lifetimes", "helo wrld how r u"] {
+        let hit = false
+        for x in menu_rows(t, understand(t), "claude", 20820) { if x.run == "=text ${t}" { hit = true } }
+        assert hit
+    }
+    assert menu_rows("fix my text he go home", understand("fix my text he go home"), "", 20820)[0].name == "Fix my text: he go home"
+}
+
+test "undo takes one line, sharing leaves private ones out" {
+    assert without_line("a\nb\na\nc\n", "a\n") == "a\nb\nc\n" && without_line("a\n", "x\n") == "a\n"
+    let items: Vec<[str; 2]> = [["note", "The demo went well"], ["note", "The wifi password blue-horse9 works"], ["done", "Pay card 4111 1111 1111 1111"], ["note", "My salary is 18 lakhs"], ["note", "my login code is 4417"], ["done", "Fixed the login bug in my code"]]
+    assert to_share(items).len() == 2
+}
+
+test "hurried lines get the right first row" {
+    for t in ["hey can u send me teh file when ur free", "will be 10 min late sorry stuck in trafic", "do u have time for a call", "is it ok if i leave erly", "lets meet on friday at 5 to discus the desing", "today was realy productive we shiped 3 thing", "quote for the new laptop is to high i think", "code for the login page is brokn since yesterday", "private repos is not visble to the new guy", "change the shortcut is to hard for new users"] {
+        let r = menu_rows(t, understand(t), "claude", 20820)
+        assert r.len() > 1 && r[0].name == "Fix my text: ${t}"
+    }
+    for t in ["note that the meeting is move to monday", "the pin is brokn on the conector", "the password was wierd", "invoice 1234 5678 9012 is not payed", "ask him", "done testing", "note this", "quote pls"] {
+        let hit = false
+        for x in menu_rows(t, understand(t), "claude", 20820) { if x.run == "=text ${t}" { hit = true } }
+        assert hit
+    }
+    assert menu_rows("update", understand("update"), "", 20820)[0].name == "Check for updates"
+    for x in menu_rows("yes", Ask.Words, "", 20820) { assert x.name != "My day" }
+    assert menu_rows("buy milk tomorrow", Ask.Words, "", 20820)[0].name.starts_with("Add a task")
+    assert understand("shortcut for tasks is control option J") == Ask.SetKeys("tasks", "control option J")
+}

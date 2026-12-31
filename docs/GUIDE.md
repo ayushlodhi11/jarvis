@@ -135,7 +135,11 @@ Type to search it:
 
 ### Fix my text
 
-Select text in any app, press **⌃⌥F**. The fixed text takes its place. **⌘Z** undoes it. Where text cannot be changed, such as a web page, the fixed text is shown and copied instead.
+**In the box:** tap ⌃Space, type or paste your sentence, press Return on "Fix my text". The fixed text is copied; press ⌘V where you want it. If it cannot be fixed, your own text is copied, so you never type it twice. Something you copied earlier has its own row, "Fix what I copied".
+
+<img src="pictures/typed.png" alt="A typed sentence with Fix my text as the first row" width="560">
+
+**In any app:** select text, press **⌃⌥F**. The fixed text takes its place. **⌘Z** undoes it. Where text cannot be changed, such as a web page, the fixed text is shown and copied instead.
 
 ### Dictate
 
@@ -153,6 +157,22 @@ Hold **⌃⇧Space**, talk, let go. Your words are typed where the cursor is. It
 | "undo" | takes back the last change |
 
 Days it knows: today, tonight, tomorrow, the day after tomorrow, Friday, next week, in 3 days, 14 January, the 15th, 15/1. If it found none, it says "No date". It cannot ring you yet.
+
+### My day
+
+Say "my day" to see what you did today. Finished tasks and your fitness show up by themselves.
+
+<img src="pictures/day.png" alt="A sample day: a finished task, fitness, a note and a quote" width="560">
+
+| Say | Does |
+|---|---|
+| "note, the demo went well" | keeps a note for today |
+| "quote, less but better" | keeps a quote |
+| "my day" | the whole day; Return on the first row copies all of it, ready to paste in Slack or anywhere |
+| "share my day" | copies it at once |
+| "yesterday" | what you did yesterday; "share yesterday" copies it |
+
+Lines that may be private, such as passwords and card numbers, are left out of what you share. This check cannot catch everything, so look before you paste.
 
 ### Ask
 
@@ -225,6 +245,19 @@ Once a day, between 6 and 11 in the morning, NudgeOS gives you one short line to
 
 <img src="pictures/help.png" alt="The first help page" width="560">
 
+### Updates
+
+NudgeOS asks GitHub once a day for a new version, puts it in place and restarts when you are not using it. Then it tells you once what is new. Your permissions and your data stay.
+
+Every version is signed with a key that is not on GitHub. The app checks that signature, never installs an older version, and goes back to the old one if the new one does not open. That version is then left alone.
+
+| Say | Does |
+|---|---|
+| "check for updates" | looks now |
+| "turn off updates" | stops the daily check; "turn on updates" brings it back |
+
+A copy you built yourself without `sign-local.sh` does not update itself. Run the install line once to change that.
+
 ### Backup
 
 There is no NudgeOS server. The backup is locked on your Mac, then saved as a file in a folder you pick. Pick a folder inside Google Drive, iCloud Drive or Dropbox and it is safe even if this Mac is lost.
@@ -271,6 +304,8 @@ Do this, and you should see that. Use made-up details.
 | 7 | Press ⌘Z | your old text |
 | 8 | Paste somewhere | what you had copied before, not the fixed text |
 | 9 | Press ⌃⌥F with nothing selected | "Select some text first" |
+| 9a | Copy some text, tap ⌃Space, type `fix my text`, press Return twice | that text, fixed and copied |
+| 9b | Tap ⌃Space, type `I want to maek sure`, press Return | `I want to make sure`, copied |
 
 ### Dictate
 
@@ -287,6 +322,15 @@ Do this, and you should see that. Use made-up details.
 | 13 | Say "done with the bank" | it is finished |
 | 14 | Say "undo" | it is back |
 | 14b | Press ⌃⌥T, press ↓ and Return | "Done", and the task is gone |
+
+### My day
+
+| # | Do this | You should see |
+|---|---|---|
+| 15a | Finish a task, then say "my day" | the task, marked "done" |
+| 15b | Say "note, the demo went well", then "my day" | your note |
+| 15c | Press Return on "Copy it all", then ⌘V in a note | your day as text |
+| 15d | Say "undo" after a note | the note is gone |
 
 ### Ask
 
@@ -325,6 +369,7 @@ Do this, and you should see that. Use made-up details.
 | 29 | Say "nudge me" | one line to get you moving |
 | 30 | Say "shortcut for tasks is control option J", press ⌃⌥J | your tasks |
 | 31 | Say "help", press → | all the pages |
+| 31b | Say "check for updates" | "You have the newest version", or it updates and restarts |
 
 ### Backup
 
@@ -356,6 +401,7 @@ All in `~/Library/Application Support/NudgeOS`:
 | File | Holds |
 |---|---|
 | `tasks.txt` | your tasks |
+| `days.txt` | what you finished and noted, day by day |
 | `settings.txt` | your choices and shortcuts |
 | `accounts.txt` | your Claude and Codex accounts, if you made it |
 | `phrases.txt` | phrases it learned from your picks |

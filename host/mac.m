@@ -71,6 +71,11 @@ uint64_t nos_find_model(uint64_t kind, const uint8_t *home, size_t hn, uint8_t *
 uint64_t nos_fetch(uint64_t kind, const uint8_t *path, size_t n);
 uint64_t nos_fetch_state(uint64_t kind);
 static void fetch_stop(void);
+uint64_t nos_version(uint8_t *out, size_t cap);
+void nos_update(const uint8_t *skip, size_t n);
+void nos_update_stop(void);
+uint64_t nos_update_state(uint8_t *out, size_t cap, uint64_t *size);
+void nos_restart(void);
 uint64_t nos_backup_password(uint64_t kind);
 uint64_t nos_backup_write(const uint8_t *folder, size_t fn, const uint8_t *day, size_t dn, const uint8_t *text, size_t n, uint64_t private_one);
 uint64_t nos_backup_read(const uint8_t *path, size_t pn, uint8_t *out, size_t cap, uint64_t *size);
@@ -343,7 +348,10 @@ static void guard_field(void);
             [[NSColor colorWithWhite:1 alpha:0.16] setFill];
             [[NSBezierPath bezierPathWithRoundedRect:r xRadius:9 yRadius:9] fill];
         }
-        CGFloat left = [self.rows[i][1] length] < 14 ? w - 150 : 220; // room for a long name when the hint is short
+        // The name comes first: the hint gets what is left, and at least a third.
+        CGFloat want = ceil([self.rows[i][1] sizeWithAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13]}].width) + 4;
+        CGFloat name = ceil([self.rows[i][0] sizeWithAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:16]}].width) + 4;
+        CGFloat left = MAX(MIN(name, w - 56 - MIN(want, w / 3)), 60);
         [self.rows[i][0] drawInRect:NSMakeRect(24, r.origin.y + 7, left, 22) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:16],
             NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:on ? 1 : 0.5], NSParagraphStyleAttributeName: cut}];
         [self.rows[i][1] drawInRect:NSMakeRect(24 + left + 8, r.origin.y + 9, w - 56 - left, 20) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13],
@@ -1182,7 +1190,7 @@ static uint64_t may_touch(void) {
 
 uint64_t nos_selection(uint8_t *out, size_t cap, uint64_t *size) {
     *size = 0;
-    if (test_board) { grabbed = [test_board stringForType:NSPasteboardTypeString]; if (!grabbed.length) return 3; *size = give(grabbed, out, cap); return 0; }
+    if (test_board) { grabbed = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_SELECTED"]; if (!grabbed.length) return 3; *size = give(grabbed, out, cap); return 0; }
     while (gave_back && nos_now_ms() < gave_back + 200) usleep(10000); // the app needs a moment to get the keyboard back
     uint64_t no = may_touch();
     if (no) return no;
@@ -1984,4 +1992,196 @@ uint64_t nos_fetch_state(uint64_t k) {
     unsigned long long have = [[NSFileManager.defaultManager attributesOfItemAtPath:fetch_part[k] error:nil] fileSize];
     uint64_t p = have * 100 / FETCH_BYTES[k];
     return p < 1 ? 1 : p > 99 ? 99 : p;
+}
+
+// ---- updates
+// A release carries update.txt: a signature made with a key that only the maker has, then the version, the checksum of
+// the zip and what is new. The app installs nothing that this public key does not vouch for, and never an older version.
+
+#define UPDATE_KEY @"BOUP0mzk1LBqRZWaCX5DpAvv+ekoSieG0FoxZMKLs0LrBeBUSrOBB7T5BS6PF9zvIVOaIC9bKTIdTdOugm3h0AQ="
+#define RELEASES @"https://github.com/ayushlodhi11/nudgeos/releases"
+static uint64_t update_now;
+static NSString *update_news = @"";
+static bool update_busy, update_off;
+
+static NSString *own_version(void) { return NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"0"; }
+uint64_t nos_version(uint8_t *out, size_t cap) { return give(own_version(), out, cap); }
+
+static NSString *os_version(void) {
+    NSOperatingSystemVersion o = NSProcessInfo.processInfo.operatingSystemVersion;
+    return [NSString stringWithFormat:@"%ld.%ld.%ld", (long)o.majorVersion, (long)o.minorVersion, (long)o.patchVersion];
+}
+
+static int run(NSString *tool, NSArray *args) {
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:tool];
+    t.arguments = args;
+    t.standardInput = NSFileHandle.fileHandleWithNullDevice;
+    t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![t launchAndReturnError:nil]) return -1;
+    [t waitUntilExit];
+    return t.terminationStatus;
+}
+
+static bool get(NSString *url, NSString *to, NSString *most) {
+    return run(@"/usr/bin/curl", @[@"-q", @"-fsSL", @"--proto", test_board ? @"=https,file" : @"=https", @"--retry", @"3", @"--max-time", @"900", @"--max-filesize", most, @"-o", to, url]) == 0
+        // curl can report success for a file it never got.
+        && [NSFileManager.defaultManager attributesOfItemAtPath:to error:nil].fileSize > 0;
+}
+
+static bool vouched(NSData *text, NSData *sig) {
+    NSData *key = [[NSData alloc] initWithBase64EncodedString:UPDATE_KEY options:0];
+    NSDictionary *kind = @{(id)kSecAttrKeyType: (id)kSecAttrKeyTypeECSECPrimeRandom, (id)kSecAttrKeyClass: (id)kSecAttrKeyClassPublic};
+    SecKeyRef k = SecKeyCreateWithData((__bridge CFDataRef)key, (__bridge CFDictionaryRef)kind, NULL);
+    if (!k) return false;
+    bool ok = SecKeyVerifySignature(k, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, (__bridge CFDataRef)text, (__bridge CFDataRef)sig, NULL);
+    CFRelease(k);
+    return ok;
+}
+
+// The new app must count as this same app for macOS, or the microphone and Accessibility permissions would be lost.
+static bool same_app(NSString *path) {
+    SecCodeRef me = NULL;
+    SecStaticCodeRef mine = NULL, other = NULL;
+    SecRequirementRef rule = NULL;
+    bool ok = SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess && SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &mine) == errSecSuccess
+        && SecCodeCopyDesignatedRequirement(mine, kSecCSDefaultFlags, &rule) == errSecSuccess
+        && SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:path], kSecCSDefaultFlags, &other) == errSecSuccess
+        && SecStaticCodeCheckValidity(other, kSecCSStrictValidate | kSecCSCheckNestedCode, rule) == errSecSuccess;
+    if (me) CFRelease(me);
+    if (mine) CFRelease(mine);
+    if (other) CFRelease(other);
+    if (rule) CFRelease(rule);
+    return ok;
+}
+
+// Signed with this Mac's own certificate. A copy built by hand is signed for itself only, and nothing can take its place.
+static bool can_be_replaced(void) {
+    SecCodeRef me = NULL;
+    SecStaticCodeRef mine = NULL;
+    SecRequirementRef rule = NULL;
+    CFStringRef words = NULL;
+    bool ok = SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess && SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &mine) == errSecSuccess
+        && SecCodeCopyDesignatedRequirement(mine, kSecCSDefaultFlags, &rule) == errSecSuccess && SecRequirementCopyString(rule, kSecCSDefaultFlags, &words) == errSecSuccess
+        && [(__bridge NSString *)words containsString:@"certificate"];
+    if (me) CFRelease(me);
+    if (mine) CFRelease(mine);
+    if (rule) CFRelease(rule);
+    if (words) CFRelease(words);
+    return ok;
+}
+
+static NSString *beside(NSString *name) { return [NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:name]; }
+
+static uint64_t update_work(NSString *dir, NSString *skip) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *app = NSBundle.mainBundle.bundlePath, *test = test_board ? NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_UPDATE"] : nil;
+    NSString *(^in)(NSString *) = ^(NSString *n) { return [dir stringByAppendingPathComponent:n]; };
+    if (![app.lastPathComponent isEqual:@"NudgeOS.app"] || ![fm isWritableFileAtPath:app.stringByDeletingLastPathComponent] || ![fm isWritableFileAtPath:app] || !can_be_replaced()) return 6;
+    if (!get([(test ?: RELEASES @"/latest/download") stringByAppendingString:@"/update.txt"], in(@"update.txt"), @"4000")) return 4;
+    NSData *all = [NSData dataWithContentsOfFile:in(@"update.txt")];
+    NSRange first = [all rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, all.length)];
+    if (first.location == NSNotFound) return 5;
+    NSData *sig = [[NSData alloc] initWithBase64EncodedData:[all subdataWithRange:NSMakeRange(0, first.location)] options:0];
+    NSData *text = [all subdataWithRange:NSMakeRange(first.location + 1, all.length - first.location - 1)];
+    if (!sig || !vouched(text, sig)) return 5;
+    NSArray<NSString *> *line = [[[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"];
+    if (line.count < 4 || ![line[0] isEqual:@"NudgeOS update 1"]) return 4;
+    NSString *v = line[1];
+    if ([v rangeOfString:@"^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$" options:NSRegularExpressionSearch].location == NSNotFound) return 4;
+    if ([v compare:own_version() options:NSNumericSearch] != NSOrderedDescending) return 2;
+    if ([v isEqual:skip]) return 2;
+    if (!get(test ? [test stringByAppendingString:@"/NudgeOS.zip"] : [NSString stringWithFormat:RELEASES @"/download/v%@/NudgeOS.zip", v], in(@"n.zip"), @"200000000")) return 4;
+    if (![file_sha(in(@"n.zip")) isEqual:line[2]]) return 5;
+    if (run(@"/usr/bin/ditto", @[@"-xk", in(@"n.zip"), in(@"new")]) != 0) return 4;
+    NSString *new = in(@"new/NudgeOS.app");
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:[new stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    if (![plist[@"CFBundleShortVersionString"] isEqual:v]) return 4;
+    if ([plist[@"LSMinimumSystemVersion"] ?: @"0" compare:os_version() options:NSNumericSearch] == NSOrderedDescending) return 2;
+    if (run(@"/bin/zsh", @[@"-f", in(@"new/sign-local.sh"), new]) != 0 || !same_app(new)) return 4;
+    NSString *next = beside(@".NudgeOS.new.app"), *old = beside(@".NudgeOS.old.app");
+    [fm removeItemAtPath:next error:nil];
+    [fm removeItemAtPath:old error:nil];
+    // Copied beside the app first, so the change itself is two renames.
+    if (run(@"/usr/bin/ditto", @[new, next]) != 0) return 4;
+    pthread_mutex_lock(&lock);
+    bool off = update_off;
+    pthread_mutex_unlock(&lock);
+    if (off) {
+        [fm removeItemAtPath:next error:nil];
+        return 0;
+    }
+    if (rename(app.fileSystemRepresentation, old.fileSystemRepresentation) != 0) return 4;
+    if (rename(next.fileSystemRepresentation, app.fileSystemRepresentation) != 0) {
+        rename(old.fileSystemRepresentation, app.fileSystemRepresentation);
+        return 4;
+    }
+    pthread_mutex_lock(&lock);
+    update_news = [NSString stringWithFormat:@"Updated to %@. %@", v, line[3]];
+    pthread_mutex_unlock(&lock);
+    return 3;
+}
+
+void nos_update_stop(void) {
+    pthread_mutex_lock(&lock);
+    update_off = true;
+    pthread_mutex_unlock(&lock);
+}
+
+void nos_update(const uint8_t *skip, size_t n) {
+    NSString *bad = str(skip, n);
+    pthread_mutex_lock(&lock);
+    update_off = false;
+    bool busy = update_busy;
+    update_busy = true;
+    if (!busy) update_now = 1;
+    pthread_mutex_unlock(&lock);
+    if (busy) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"nudgeos-update-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+        uint64_t got = 4;
+        if ([NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions: @0700} error:nil]) got = update_work(dir, bad);
+        [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+        pthread_mutex_lock(&lock);
+        update_now = got;
+        if (!got) update_busy = false;
+        pthread_mutex_unlock(&lock);
+    });
+}
+
+// An end is told once, and then it is 0 again. After 3 no other update starts before the restart.
+uint64_t nos_update_state(uint8_t *out, size_t cap, uint64_t *size) {
+    pthread_mutex_lock(&lock);
+    uint64_t s = update_now;
+    if (s >= 2) {
+        update_now = 0;
+        update_busy = s == 3;
+        *size = give(update_news, out, cap);
+    }
+    pthread_mutex_unlock(&lock);
+    return s;
+}
+
+void nos_restart(void) {
+    if (test_board) return;
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+    NSString *mark = [home() stringByAppendingString:@"/Library/Application Support/NudgeOS/started"];
+    unlink(mark.fileSystemRepresentation);
+    // The new app writes that file once it has run for a while. Until then the old one stays beside it.
+    NSString *script = @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open -g \"$2\"; "
+                       @"i=0; while [ $i -lt 45 ]; do sleep 1; i=$((i+1)); [ -e \"$4\" ] && { rm -rf \"$3\"; exit; }; done; "
+                       @"/bin/ps -Axo comm= | /usr/bin/grep -qxF \"$2/Contents/MacOS/NudgeOS\" && exit; "
+                       @"[ -d \"$3\" ] && { rm -rf \"$2\"; mv \"$3\" \"$2\"; /usr/bin/open -g \"$2\"; }";
+    t.arguments = @[@"-c", script,
+                    @"nudgeos-restart", [NSString stringWithFormat:@"%d", getpid()], NSBundle.mainBundle.bundlePath, beside(@".NudgeOS.old.app"), mark];
+    t.standardInput = NSFileHandle.fileHandleWithNullDevice;
+    t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![t launchAndReturnError:nil]) return;
+    wipe_copy();
+    nos_private_close();
+    nos_stop();
+    exit(0);
 }

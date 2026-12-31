@@ -4,7 +4,7 @@ namespace nudgeos
 priv const PART: str = "\u{1e}"
 
 /// The files a person made. Private travels in its own file.
-pub const KEPT: [str; 4] = ["tasks.txt", "settings.txt", "phrases.txt", "accounts.txt"]
+pub const KEPT: [str; 5] = ["tasks.txt", "settings.txt", "phrases.txt", "accounts.txt", "days.txt"]
 
 /// None when a part holds the mark that splits them: better no backup than a broken one.
 pub fn pack(kind: str, parts: Vec<str>) -> Option<str> {

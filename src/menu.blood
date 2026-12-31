@@ -6,12 +6,15 @@ namespace nudgeos
 @derive(Eq)
 pub struct MenuRow { name: str, hint: str = "", run: str }
 
-priv const FEATURES: [[str; 4]; 15] = [
-    ["Fix my text", "select it, press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
+priv const FEATURES: [[str; 4]; 19] = [
+    ["Fix my text", "type it here, or select it and press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
     ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
     ["My tasks", "{tasks}   \"what's next?\"", "what's next", "todo to-do list next"],
     ["Add a task", "{new task}   \"add a task, call the bank tomorrow\"", "add a task ", "new todo remind reminder"],
     ["Finish a task", "\"done with the bank\"", "done with ", "tick complete"],
+    ["My day", "done, notes, fitness, ready to share", "my day", "today update standup share yesterday journal"],
+    ["Add a note", "\"note, the demo went well\"", "note ", "write journal keep"],
+    ["Add a quote", "\"quote, less but better\"", "quote ", "save share"],
     ["Ask an AI", "{ask}   \"ask, what is...\"  \"ask Claude...\"", "ask ", "question chat claude codex search"],
     ["Choose my AI", "local model, Claude or Codex", "choose ai", "writing connect download install gpt openai size add own gguf"],
     ["Choose speech model", "Parakeet, or your own file", "choose speech model", "voice hear parakeet whisper hex add own gguf download"],
@@ -22,20 +25,40 @@ priv const FEATURES: [[str; 4]; 15] = [
     ["Morning nudge", "\"turn off the morning nudge\"", "morning nudge", "move meditate health"],
     ["Backup", "\"set up backup\"  \"restore\"", "backup", "drive icloud save copy recovery back up"],
     ["Help", "\"what can you do?\"", "help", "shortcuts guide keys settings"],
+    ["Check for updates", "else once a day by itself", "check for updates", "new version automatic"],
 ]
 
 /// Every typed word must begin a word of the row's name or of its other names.
 priv fn fits(i: u64, typed: str) -> bool {
-    let known = std.text.ascii_lower_str("${FEATURES[i][0]} ${FEATURES[i][3]}").split(" ")
+    let name = std.text.ascii_lower_str(FEATURES[i][0]).split(" ")
+    let more = std.text.ascii_lower_str(FEATURES[i][3]).split(" ")
     let any = false
     for w in std.text.ascii_lower_str(bare(typed)).split(" ") {
         if w.len() == 0 { continue }
         any = true
         let hit = false
-        for k in known { if k.starts_with(w) { hit = true } }
+        for k in name { if k.starts_with(w) { hit = true } }
+        // "yes" is not the start of "yesterday": a short word must be nearly all of a hidden one.
+        for k in more { if k.starts_with(w) && w.len() * 2 >= k.len() { hit = true } }
         if !hit { return false }
     }
     any
+}
+
+/// Words that talk to somebody or tell something: "lets meet on friday at 5". A task or a search seldom has them.
+priv fn is_message(t: str) -> bool {
+    for w in std.text.ascii_lower_str(t.replace("’", "'").replace(",", " ").replace(".", " ")).split(" ") {
+        for k in ["i", "i'm", "im", "we", "you", "u", "he", "she", "they", "is", "are", "was", "were", "has", "have", "will", "lets", "let's", "hey", "hi", "sorry", "thanks", "but"] { if w == k { return true } }
+    }
+    false
+}
+
+/// A search, not a message: it opens with a question word. "Can you send it" is a message more often.
+priv fn is_search(t: str) -> bool {
+    if t.ends_with("?") { return true }
+    let first = norm(t).split(" ")[0].clone()
+    for w in ["what", "what's", "whats", "who", "who's", "how", "how's", "why", "when", "where", "which", "explain", "tell", "translate", "write", "give", "summarize", "define", "compare"] { if first == w { return true } }
+    false
 }
 
 pub fn is_question(said: str) -> bool {
@@ -59,6 +82,10 @@ priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
         .Backup(how) => if how == "set" { "Choose where the backup goes" } else if how == "now" { "Back up now" } else if how == "off" { "Turn off the backup" } else if how == "restore" { "Restore from a backup file" } else { "Backup" }
         .Hearing(what) => if what == "get" { "Get the speech model" } else if what == "add" { "Use my own speech model" } else { "Choose speech model" }
         .Writer(who) => if who == "add" { "Use my own writing model" } else if who == "mac" { "Get the local writing model" } else if who.len() > 0 { "Let ${who_name(who)} fix text and answer" } else { "Choose my AI" }
+        .FixSpoken(t) => if t.len() > 0 { "Fix my text: ${t}" } else { "" }
+        .Keep(kind, t) => if t.len() > 0 { "Keep for today, ${kind}: ${t}" } else { "" }
+        .Day(when) => if when == "share" { "Copy my day, ready to share" } else if when == "share yesterday" { "Copy yesterday, ready to share" } else if when == "yesterday" { "What I did yesterday" } else { "" }
+        .Update(how) => if how == "on" { "Turn on automatic updates" } else if how == "off" { "Turn off automatic updates" } else { "" }
         .Undo => "Undo the last change to my tasks"
         .CopyLast => "Copy the last answer"
         .SetKeys(name, keys) => "Shortcut for ${name}: ${keys}"
@@ -69,26 +96,71 @@ priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
 
 /// The rows for what is typed so far. `ask` is what the words mean, a remembered phrase included, and `usual` who
 /// answers a plain question.
+/// These carry the person's own words, so the whole line may be a sentence to correct instead.
+priv fn holds_text(ask: Ask) -> bool {
+    match ask {
+        .Add(_) => true
+        .Done(_) => true
+        .Question(_, _) => true
+        .Keep(_, t) => t.len() > 0
+        .Code(_) => true
+        .SetKeys(_, _) => true
+        .Private(rest) => private_ask(rest).verb == PrivateVerb.Unclear
+        _ => false
+    }
+}
+
 pub fn menu_rows(typed: str, ask: Ask, usual: str, today: i64) -> Vec<MenuRow> {
     let out: Vec<MenuRow> = Vec.new()
     let t: str = typed.trim()
+    // Whatever is typed can also be text to correct, even when it reads like a command.
+    let hidden = care(t) == Care.Nobody
+    let mend = MenuRow { name: if hidden { "Fix this text" } else { "Fix my text: ${t}" }, hint: "copied, then ⌘V", run: "=text ${t}" }
+    let unclear = match ask {
+        .Private(_) => holds_text(ask)
+        _ => false
+    }
+    if unclear { out.push(mend.clone()) }
     let does = what_it_does(ask, usual, today)
     if does.len() > 0 { out.push(MenuRow { name: does.clone(), hint: "↩", run: typed.clone() }) }
-    for i in 0..FEATURES.len() {
-        if t.len() == 0 || fits(i, t) { out.push(MenuRow { name: FEATURES[i][0].clone(), hint: FEATURES[i][1].clone(), run: FEATURES[i][2].clone() }) }
+    // An exact command comes before features that only share a word with it.
+    for exact in [true, false] {
+        for i in 0..FEATURES.len() {
+            // Updates come by themselves, so that row waits until someone looks for it.
+            if t.len() == 0 && i + 1 == FEATURES.len() { continue }
+            let same = t.len() > 0 && ask != Ask.Words && understand(FEATURES[i][2]) == ask
+            if same != exact || (t.len() > 0 && !same && !fits(i, t)) { continue }
+            out.push(MenuRow { name: FEATURES[i][0].clone(), hint: FEATURES[i][1].clone(), run: FEATURES[i][2].clone() })
+        }
     }
-    if t.len() == 0 || does.len() > 0 { return out }
-    if ask != Ask.Words && out.len() == 0 { out.push(MenuRow { name: t.clone(), hint: "↩", run: typed.clone() }) }
-    if ask != Ask.Words || care(t) == Care.Nobody { return out }
+    if t.len() == 0 { return out }
+    if ask != Ask.Words {
+        if out.len() == 0 { out.push(MenuRow { name: if hidden { "Do it" } else { t.clone() }, hint: "↩", run: typed.clone() }) }
+        if holds_text(ask) && !unclear { out.push(mend) }
+        return out
+    }
+    if hidden {
+        out.push(mend)
+        return out
+    }
     let task = MenuRow { name: "Add a task: ${task_line(new_task(t, today), today)}", run: "add a task ${t}" }
     let q = MenuRow { name: ask_line(usual, t), run: "=ask ${t}" }
-    if new_task(t, today).due != NO_DAY && !is_question(t) {
-        out.push(task)
-        out.push(q)
+    let order = if is_search(t) {
+        [q, mend, task]
+    } else if new_task(t, today).due != NO_DAY && !is_message(t) {
+        [task, mend, q]
+    } else if key_count(t) > 3 || (is_message(t) && key_count(t) > 2) {
+        // A whole sentence that asks nothing is most often text to correct.
+        [mend, q, task]
     } else {
-        out.push(q)
-        out.push(task)
+        [q, mend, task]
     }
+    for r in order { out.push(r.clone()) }
     out
 }
 
+priv fn key_count(t: str) -> u64 {
+    let n: u64 = 0
+    for w in t.split(" ") { if w.len() > 0 { n += 1 } }
+    n
+}

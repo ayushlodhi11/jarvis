@@ -79,6 +79,15 @@ extern service Mac {
     fn fetch(kind: u64, path: [u8]) -> u64 = "nos_fetch"
     /// 0 nothing, 1 to 99 per cent, and once at the end: 200 done, 201 no space, 202 failed.
     fn fetch_state(kind: u64) -> u64 = "nos_fetch_state"
+    fn version(mut out: [u8]) -> u64 = "nos_version"
+    /// Looks for a newer signed version and puts it in place, in the background.
+    fn update(skip: [u8]) = "nos_update"
+    /// A look that is still going puts nothing in place any more.
+    fn update_stop() = "nos_update_stop"
+    /// 0 nothing, 1 busy, and once at the end: 2 newest already, 3 in place, 4 failed, 5 not signed by us, 6 may not write here.
+    fn update_state(mut out: [u8], mut size: u64) -> u64 = "nos_update_state"
+    /// Ends this app and opens the new one. If that does not stay open, the old one comes back.
+    fn restart() = "nos_restart"
     /// Lets the person pick: 0 a folder, 1 a backup file, 2 one of Private. Its path, or nothing.
     fn backup_pick(file: u64, mut out: [u8]) -> u64 = "nos_backup_pick"
     /// Asks for a recovery password, which stays in the Mac layer. 0 done, 1 cancelled, 2 failed.
@@ -128,6 +137,13 @@ priv const REST_MS: u64 = 600000
 @derive(Copy, Eq)
 priv enum Job { Fix, Try, Guess, Answer, Usage, Code, Private, Fitness, Count }
 
+/// One change: the tasks file before and after it (both empty when it did not change), and the line it added to the day.
+priv struct Change {
+    before: str = ""
+    after: str = ""
+    line: str = ""
+}
+
 priv struct App {
     s: Session = Session {}
     model: str = ""
@@ -140,11 +156,23 @@ priv struct App {
     said: str = ""
     /// What the model thinks they meant.
     guess: Ask = Ask.Words
-    /// The tasks file before and after the last change, for "undo".
-    before: str = ""
-    after: str = ""
+    /// The last changes, newest last, for "undo".
+    steps: Vec<Change> = Vec.new()
+    /// Typed text that waits until somebody is chosen to fix it.
+    waiting: str = ""
+    /// It waits for the local model, so it never goes online.
+    waits_here: bool = false
     /// They said "remind me", and there is no alarm yet: the box must say so.
     remind: bool = false
+    /// Updates come by themselves only in the real app, never in a test run.
+    real: bool = false
+    update_looked_ms: u64 = 0
+    update_asked: bool = false
+    update_ready: bool = false
+    /// After a failed look, not again before this.
+    update_next_ms: u64 = 0
+    update_healthy: bool = false
+    update_began_ms: u64 = 0
     /// Who is answering, and the last answer, for "copy that".
     who: str = "mac"
     last: str = ""
@@ -212,17 +240,193 @@ priv fn tasks_now(a: App) -> Option<Vec<Task>> needs { Mac } {
     }
 }
 
-priv fn save_tasks(mut a: App, tasks: Vec<Task>, news: str) needs { Mac } {
+priv fn save_tasks(mut a: App, tasks: Vec<Task>, news: str) -> bool needs { Mac } {
     let path = path_of(a, "tasks.txt")
     let old = load(path) ?? ""
     let new = write_tasks(tasks)
     if !save(path, new) {
         say("I could not save that. Nothing changed.", false)
+        return false
+    }
+    a.steps.push(Change { before: old, after: new })
+    say("${news}\nWrong? Say \"undo\".", false)
+    true
+}
+
+// ---- my day
+
+/// Adds to the day file. False when it is there but cannot be read or written.
+priv fn add_day(mut a: App, line: str) -> bool needs { Mac } {
+    let path = path_of(a, "days.txt")
+    match load(path) {
+        .Some(old) => save(path, "${old}${line}")
+        .None => false
+    }
+}
+
+/// A finished task goes into the day by itself.
+priv fn log_done(mut a: App, title: str) needs { Mac } {
+    let line = day_line(iso_day(Mac.today()), "done", title)
+    if !add_day(mut a, line) || a.steps.len() == 0 { return }
+    let i = a.steps.len() - 1
+    a.steps[i].line = line
+}
+
+priv fn keep(mut a: App, kind: str, words: str) needs { Mac } {
+    if words.trim().len() == 0 {
+        open_menu(mut a, "${kind} ")
         return
     }
-    a.before = old
-    a.after = new
-    say("${news}\nWrong? Say \"undo\".", false)
+    if words.len() > MAX_NOTE_BYTES {
+        say("That is too long for one ${kind}.", false)
+        return
+    }
+    if care(words) == Care.Nobody {
+        say("That sounds private, so I did not keep it here.\nUse: private save name = value", false)
+        return
+    }
+    let line = day_line(iso_day(Mac.today()), kind, capital(words))
+    if !add_day(mut a, line) {
+        say(DAY_BROKEN, false)
+        return
+    }
+    a.steps.push(Change { line: line })
+    say("Kept for today: ${capital(words)}\nSee it with \"my day\". Wrong? Say \"undo\".", false)
+}
+
+priv const DAY_BROKEN: str = "I could not read or write days.txt, so I changed nothing."
+
+priv fn open_day(mut a: App, when: str) needs { Mac } {
+    let day = Mac.today() - (if when.ends_with("yesterday") { 1 } else { 0 })
+    let log = match load(path_of(a, "days.txt")) {
+        .Some(t) => t
+        .None => {
+            say(DAY_BROKEN, false)
+            return
+        }
+    }
+    let items = day_items(log, iso_day(day))
+    if when.starts_with("share") {
+        share_day(a, day)
+        return
+    }
+    let rows: Vec<MenuRow> = Vec.new()
+    if items.len() > 0 { rows.push(MenuRow { name: "Copy it all, ready to share", hint: "then ⌘V anywhere", run: "=share ${day}" }) }
+    let fit = false
+    for i in 0..items.len() {
+        if items[i][0] == "fitness" { fit = true }
+        if i + 12 >= items.len() { rows.push(MenuRow { name: items[i][1].clone(), hint: items[i][0].clone(), run: "=copy ${items[i][1]}" }) }
+    }
+    if when != "yesterday" {
+        rows.push(MenuRow { name: "Add a note", run: "note " })
+        rows.push(MenuRow { name: "Add a quote", run: "quote " })
+        if !fit { rows.push(MenuRow { name: "Add my fitness", hint: "from GoRun and Strava", run: "my fitness" }) }
+        rows.push(MenuRow { name: "What I did yesterday", run: "my day yesterday" })
+    } else {
+        rows.push(MenuRow { name: "Back to today", run: "my day" })
+    }
+    a.rows = rows
+    a.typed = ""
+    let name = if when == "yesterday" { "Yesterday" } else { "Today" }
+    put_menu(a, if items.len() == 0 { "${name}: nothing yet. Finished tasks show up here by themselves." } else { "${name}, ${day_words(day, day - 30)}. Enter copies a line.${if items.len() > 12 { " The newest 12 of ${items.len()}." } else { "" }}" }, "", 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+priv fn share_day(a: App, day: i64) needs { Mac } {
+    let items = day_items(load(path_of(a, "days.txt")) ?? "", iso_day(day))
+    if items.len() == 0 {
+        say("Nothing to share yet. Finish a task or add a note first.", false)
+        return
+    }
+    let open = to_share(items)
+    let kept = items.len() - open.len()
+    if open.len() == 0 {
+        say("Everything in it looks private, so I copied nothing.\nOpen \"my day\" to copy one line yourself.", false)
+        return
+    }
+    let text = day_text(open, day_words(day, day - 30))
+    let t = std.bytes.of_str(text)
+    Mac.copy(t.view_of())
+    let left = if kept == 0 { "" } else if kept == 1 { "\n1 line may be private, so I left it out." } else { "\n${kept} lines may be private, so I left them out." }
+    say("${text}\n\nCopied. Press ⌘V to paste.${left}", false)
+}
+
+// ---- updates
+
+priv fn version() -> str needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(64, 0u8)
+    let n = Mac.version(mut buf.items.slice_mut(0, 64))
+    to_text(buf, n)
+}
+
+priv fn set_updates(mut a: App, how: str) needs { Mac } {
+    if how == "now" {
+        say("Looking for a new version…", false)
+        a.update_asked = true
+        look_for_update("")
+        return
+    }
+    if how == "off" { Mac.update_stop() }
+    let ok = set(a, "updates", how)
+    say(if !ok { "I could not save that." } else if how == "off" { "Automatic updates are off. \"check for updates\" still works." } else { "I look for a new version once a day and put it in place." }, false)
+}
+
+/// `skip` is a version that did not open on this Mac.
+priv fn look_for_update(skip: str) needs { Mac } {
+    let s = std.bytes.of_str(skip)
+    Mac.update(s.view_of())
+}
+
+/// Once a day the app asks GitHub for the newest version. It restarts only when nobody is using it.
+priv fn watch_update(mut a: App) needs { Mac } {
+    let now = Mac.now_ms()
+    if now < a.update_looked_ms + 1000 { return }
+    a.update_looked_ms = now
+    let quiet = a.s.phase == Phase.Idle
+    if a.real && !a.update_healthy {
+        // The restart helper waits for this file before it lets go of the old version.
+        if a.update_began_ms == 0 { a.update_began_ms = now }
+        if now > a.update_began_ms + 15000 { a.update_healthy = save(path_of(a, "started"), version()) }
+    }
+    if a.update_ready {
+        if quiet && now > a.s.since_ms + 20000 { Mac.restart() }
+        return
+    }
+    let buf: Vec<u8> = Vec.filled(1024, 0u8)
+    let n: u64 = 0
+    let got = Mac.update_state(mut buf.items.slice_mut(0, 1024), mut n)
+    if got >= 2 {
+        let asked = a.update_asked
+        a.update_asked = false
+        if got == 3 {
+            a.update_ready = true
+            let _ = set(a, "updated", to_text(buf, n).replace("\t", " ").replace("\n", " "))
+        }
+        if got == 4 { a.update_next_ms = now + 3600000 } else { let _ = set(a, "update looked", iso_day(Mac.today())) }
+        let words = if got == 2 { "You have the newest version for this Mac, ${version()}." } else if got == 3 { "The new version is ready. I restart in a moment." } else if got == 4 { "I could not get the new version. I try again later." } else if got == 5 { "That update was not signed by the maker of NudgeOS, so I did not install it." } else { "This copy can't update itself. Run the install line from GitHub once, and it will:\ngithub.com/ayushlodhi11/nudgeos" }
+        let once = got >= 5 && setting(settings(a), "update told") != "${got}"
+        if once { let _ = set(a, "update told", "${got}") }
+        if (asked || once) && (asked || may_interrupt(mut a.s, now)) { say(words, false) }
+        return
+    }
+    if !a.real || !quiet { return }
+    let known = settings(a)
+    let news = setting(known, "updated")
+    if news.len() > 0 {
+        if !news.starts_with("Updated to ${version()}. ") {
+            // The new version did not stay open and this one came back, so that version is left alone from now on.
+            let bad = news.split(". ")[0].replace("Updated to ", "")
+            if set(a, "updated", "") && set(a, "update skip", bad) { say("Version ${bad} did not open on this Mac, so I went back to ${version()}.\nI wait for the next one.", false) }
+            return
+        }
+        // Told once, and only to somebody who is there.
+        if Mac.there() == 1 && set(a, "updated", "") && may_interrupt(mut a.s, now) { say("${news}\nTo stop this: \"turn off updates\".", false) }
+        return
+    }
+    let day = iso_day(Mac.today())
+    if got == 1 || setting(known, "updates") == "off" || setting(known, "update looked") == day || now < a.update_next_ms { return }
+    look_for_update(setting(known, "update skip"))
+    a.update_next_ms = now + 3600000
 }
 
 // ---- what each feature does
@@ -251,7 +455,7 @@ priv fn add_task(mut a: App, words: str) needs { Mac } {
             if t.due == NO_DAY && !a.remind { news.push("\nNo date.") }
             if a.remind { news.push("\nI can't ring you yet, so it only waits in your list.") }
             list.push(t)
-            save_tasks(mut a, list, news)
+            let _ = save_tasks(mut a, list, news)
         }
         .None => say(NO_TASKS, false)
     }
@@ -264,7 +468,8 @@ priv fn finish_task(mut a: App, words: str) needs { Mac } {
             match find_task(list, words) {
                 .Some(i) => {
                     list[i].done = true
-                    save_tasks(mut a, list, "Done: ${list[i].title}")
+                    let title = list[i].title.clone()
+                    if save_tasks(mut a, list, "Done: ${title}") { log_done(mut a, title) }
                 }
                 .None => say("Which one? Say \"done\" and its number.\n${list_text(list, Mac.today())}", false)
             }
@@ -281,21 +486,38 @@ priv fn finish_at(mut a: App, i: u64, title: str) needs { Mac } {
         return
     }
     list[i].done = true
-    save_tasks(mut a, list, "Done: ${title}")
+    if save_tasks(mut a, list, "Done: ${title}") { log_done(mut a, title) }
 }
 
 priv fn undo(mut a: App) needs { Mac } {
-    let path = path_of(a, "tasks.txt")
-    let now = load(path) ?? ""
-    if a.after.len() == 0 || now != a.after {
+    if a.steps.len() == 0 {
         say("There is nothing to undo.", false)
         return
     }
-    if !save(path, a.before) {
-        say("I could not undo that.", false)
-        return
+    let last = a.steps[a.steps.len() - 1].clone()
+    let path = path_of(a, "tasks.txt")
+    if last.after.len() > 0 {
+        if (load(path) ?? "") != last.after {
+            say("Your list changed meanwhile, so I undid nothing.", false)
+            return
+        }
+        if !save(path, last.before) {
+            say("I could not undo that.", false)
+            return
+        }
     }
-    a.after = ""
+    if last.line.len() > 0 {
+        let days = path_of(a, "days.txt")
+        let gone = match load(days) {
+            .Some(log) => save(days, without_line(log, last.line))
+            .None => false
+        }
+        if !gone {
+            say(DAY_BROKEN, false)
+            return
+        }
+    }
+    let _ = a.steps.try_remove(a.steps.len() - 1)
     say("Undone.", false)
 }
 
@@ -488,6 +710,30 @@ priv fn writer(a: App) -> str needs { Mac } {
     if has_model(a) { "mac" } else { "" }
 }
 
+/// The text that had to wait for a choice. True when there was one.
+priv fn fix_waiting(mut a: App) -> bool needs { Mac } {
+    if a.waiting.len() == 0 { return false }
+    let text = a.waiting.clone()
+    let here = a.waits_here
+    a.waiting = ""
+    a.waits_here = false
+    if here && writer(a) != "mac" { return false }
+    fix(mut a, text)
+    true
+}
+
+/// Typed text is never lost: when it cannot be fixed it is copied as it was.
+priv fn keep_text(mut a: App, why: str) needs { Mac } {
+    if a.in_place {
+        a.in_place = false
+        say("${why} Your text is unchanged.", false)
+        return
+    }
+    let b = std.bytes.of_str(a.asked)
+    Mac.copy(b.view_of())
+    say("${why}\nYour own text is copied, unchanged: ⌘V.", false)
+}
+
 priv fn choose_writer(mut a: App, why: str) needs { Mac } {
     let now = writer(a)
     let going = Mac.fetch_state(0)
@@ -526,6 +772,7 @@ priv fn set_writer(mut a: App, who: str) needs { Mac } {
             return
         }
         let ok = set(a, "writer", who) && set(a, "ask", who)
+        if ok && fix_waiting(mut a) { return }
         say(if ok { "${who_name(who)} now fixes your text and answers.\nThat text leaves this Mac. Your voice does not." } else { "I could not save that." }, false)
         return
     }
@@ -536,6 +783,7 @@ priv fn set_writer(mut a: App, who: str) needs { Mac } {
     Mac.rest()
     use_writer_file(mut a)
     if has_model(a) {
+        if fix_waiting(mut a) { return }
         say("The local model fixes your text and answers now.", false)
         return
     }
@@ -544,7 +792,8 @@ priv fn set_writer(mut a: App, who: str) needs { Mac } {
         say("I could not start the download.", false)
         return
     }
-    say("Getting the local model, 2.7 GB.\nKeep working. I tell you when it is ready.", false)
+    a.waits_here = true
+    say(if a.waiting.len() > 0 { "Getting the local model, 2.7 GB.\nKeep working. I kept your text and fix it when the model is ready." } else { "Getting the local model, 2.7 GB.\nKeep working. I tell you when it is ready." }, false)
 }
 
 /// Looks at the download now and then, and goes on with one that was cut off by a restart.
@@ -567,6 +816,7 @@ priv fn watch_fetch(mut a: App) needs { Mac } {
     let s = Mac.fetch_state(0)
     if s >= 200 {
         let _ = may_interrupt(mut a.s, now)
+        if s == 200 && fix_waiting(mut a) { return }
         say(if s == 200 { "The local model is ready. It fixes your text and answers now." } else if s == 201 { "The local model needs 4 GB of free space. Make room, then say \"get local model\"." } else { "The download stopped. Say \"get local model\" to go on from there." }, false)
         return
     }
@@ -599,6 +849,9 @@ priv fn fix_with(mut a: App) needs { Mac } {
     if who == "" {
         a.in_place = false
         choose_writer(mut a, "Fixing text needs an AI.")
+        // Not typed twice: it is fixed as soon as somebody is chosen.
+        a.waiting = a.asked.clone()
+        a.waits_here = false
         return
     }
     if who == "mac" {
@@ -608,7 +861,12 @@ priv fn fix_with(mut a: App) needs { Mac } {
     let seen = care(a.asked)
     if seen == Care.Nobody {
         a.in_place = false
-        say("That text has something private in it, so I did not send it.\nThe local model can fix it: say \"get local model\".", false)
+        a.rows = [MenuRow { name: "Leave it", run: "=no" }, MenuRow { name: "Fix it with the local model from now on", hint: "stays on this Mac", run: "get local model" }]
+        a.typed = ""
+        put_menu(a, "That text has something private in it, so I did not send it.", "", 1)
+        menu_opened(mut a.s, Mac.now_ms())
+        a.waiting = a.asked.clone()
+        a.waits_here = true
         return
     }
     if seen == Care.AskFirst && !a.sure {
@@ -623,7 +881,7 @@ priv fn fix_with(mut a: App) needs { Mac } {
     let text = if who == "claude" { framed(a.asked) } else { "${FIX_RULES}\n\n${framed(a.asked)}" }
     if !run_tool(mut a, Job.Fix, who, args, text, "") {
         a.in_place = false
-        say("${who_name(who)} is not installed on this Mac any more. Say \"choose AI\".", false)
+        keep_text(mut a, "${who_name(who)} is not installed on this Mac any more. Say \"choose AI\".")
     }
 }
 
@@ -848,7 +1106,8 @@ priv fn restore(mut a: App) needs { Mac } {
     match open_backup("things") {
         .None => ()
         .Some(parts) => {
-            if parts.len() != KEPT.len() || read_tasks(parts[0]).is_none() {
+            // Backups from before 0.4 have no days in them.
+            if parts.len() < 4 || parts.len() > KEPT.len() || read_tasks(parts[0]).is_none() {
                 say("That backup is damaged. Nothing changed.", false)
                 return
             }
@@ -864,13 +1123,14 @@ priv fn restore(mut a: App) needs { Mac } {
                 }
             }
             let ok = true
-            for i in 0..KEPT.len() {
+            for i in 0..parts.len() {
                 // This Mac keeps its own backup folder.
                 let t = if KEPT[i] == "settings.txt" { with_setting(with_setting(parts[i], "backup", folder), "backed up", last) } else { parts[i].clone() }
                 if !save(path_of(a, KEPT[i]), t) { ok = false }
             }
-            a.after = ""
-            say(if ok { "Restored: tasks, settings, learned words and accounts.\nRestart me from the menu bar icon to use your own shortcuts.\nWhat was here is kept beside them, ending in .before-restore." } else { "Some files could not be written. The old ones end in .before-restore." }, false)
+            // An undo from before would undo the wrong thing now.
+            a.steps = Vec.new()
+            say(if ok { "Restored: tasks, my day, settings, learned words and accounts.\nRestart me from the menu bar icon to use your own shortcuts.\nWhat was here is kept beside them, ending in .before-restore." } else { "Some files could not be written. The old ones end in .before-restore." }, false)
             time_to_read(mut a.s, 260)
         }
     }
@@ -1088,12 +1348,12 @@ priv fn fix_here(mut a: App, from_keys: bool) needs { Mac } {
         if a.in_place { Mac.sign(2) }
         return
     }
-    if r == 2 {
+    if r == 2 && from_keys {
         say("This is a password field, or secure typing is on (Terminal has such a setting), so I left it alone.", false)
         return
     }
     if !from_keys {
-        fix_copied(mut a)
+        open_fix(mut a)
         return
     }
     say(if r == 1 { "To fix text in place, allow NudgeOS in Accessibility." } else { with_keys("Select some text first, then press {fix}.", settings(a)) }, false)
@@ -1125,28 +1385,43 @@ priv fn fix(mut a: App, text: str) needs { Mac } {
     fix_with(mut a)
 }
 
+/// Nothing is selected: the text is typed right here, or it is what was copied. An old copy never goes anywhere unasked.
+priv fn open_fix(mut a: App) needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n: u64 = 0
+    let r = Mac.copied(mut buf.items.slice_mut(0, BUF), mut n)
+    let text = to_text(buf, n)
+    let rows: Vec<MenuRow> = Vec.new()
+    if r == 0 && n <= MAX_FIX_BYTES && text.trim().len() > 0 {
+        let some = ""
+        let words = text.trim().split(" ")
+        for i in 0..words.len() { if i < 12 { some.push("${words[i]} ") } }
+        rows.push(MenuRow { name: if care(text) == Care.Free { "Fix what I copied: ${some.trim()}" } else { "Fix what I copied" }, run: "=copied" })
+    }
+    a.rows = rows
+    a.typed = "fix my text "
+    put_menu(a, "Type or paste your text, then Enter", "fix my text ", 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
 priv fn fix_copied(mut a: App) needs { Mac } {
     let buf: Vec<u8> = Vec.filled(BUF, 0u8)
     let n: u64 = 0
     let r = Mac.copied(mut buf.items.slice_mut(0, BUF), mut n)
-    if r == 2 {
-        say("That looks like a password, so I left it alone.", false)
+    if r != 0 || n > BUF {
+        open_fix(mut a)
         return
     }
-    let text = to_text(buf, n)
-    if r != 0 || text.trim().len() == 0 {
-        say("Copy the text first (⌘C), then ask me again.", false)
-        return
-    }
-    if n > BUF {
-        say("That is too long for me. Copy a shorter part.", false)
-        return
-    }
-    fix(mut a, text)
+    fix(mut a, to_text(buf, n))
 }
 
 /// Does it. False when the words asked for nothing.
 priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
+    let chooses = match ask {
+        .Writer(_) => true
+        _ => false
+    }
+    if !chooses && !a.waits_here { a.waiting = "" }
     match ask {
         .Words => return false
         .FixCopied => fix_here(mut a, false)
@@ -1157,6 +1432,9 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
         .Undo => undo(mut a)
         .Writer(who) => set_writer(mut a, who)
         .Hearing(what) => set_hearing(mut a, what)
+        .Day(when) => open_day(mut a, when)
+        .Keep(kind, words) => keep(mut a, kind, words)
+        .Update(how) => set_updates(mut a, how)
         .Backup(how) => {
             if how == "set" {
                 backup_set(mut a)
@@ -1216,18 +1494,23 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
     true
 }
 
+priv fn talk_or(a: App, ask: Ask) -> Ask needs { Mac } {
+    match ask {
+        .Done(what) => {
+            let open = tasks_now(a) ?? Vec.new()
+            if said_number(what) == 0 && what.len() > 0 && find_task(open, what).is_none() { return Ask.Words }
+        }
+        _ => ()
+    }
+    ask.clone()
+}
+
 priv fn read_words(mut a: App, words: str) needs { Mac } {
     let ask = understand(words)
     a.remind = norm(words).starts_with("remind me")
     if ask == Ask.Words { ask = remembered(words, load(path_of(a, "phrases.txt")) ?? "") }
     // "Finished the call with Rahul" is only talk unless a task fits it.
-    match ask {
-        .Done(what) => {
-            let open = tasks_now(a) ?? Vec.new()
-            if said_number(what) == 0 && what.len() > 0 && find_task(open, what).is_none() { ask = Ask.Words }
-        }
-        _ => ()
-    }
+    ask = talk_or(a, ask)
     if obey(mut a, ask) { return }
     if sounds_private(words) || has_id(words) {
         a.said = ""
@@ -1277,7 +1560,8 @@ priv fn usual(a: App) -> str needs { Mac } {
 
 priv fn meaning(a: App, words: str) -> Ask needs { Mac } {
     let ask = understand(words)
-    if ask == Ask.Words { remembered(words, load(path_of(a, "phrases.txt")) ?? "") } else { ask }
+    if ask == Ask.Words { ask = remembered(words, load(path_of(a, "phrases.txt")) ?? "") }
+    talk_or(a, ask)
 }
 
 /// The rows as the Mac draws them; `a.rows` keeps what each one does.
@@ -1298,6 +1582,7 @@ priv fn draw_menu(mut a: App, title: str, field: str, take: u64) needs { Mac } {
         if g.len() > 0 { all.push(MenuRow { name: g, hint: "my guess", run: "=guess" }) }
         if care(a.said) != Care.Nobody {
             all.push(MenuRow { name: ask_line(usual(a), a.said), run: "=ask ${a.said}" })
+            all.push(MenuRow { name: "Fix my text: ${a.said}", hint: "copied, then ⌘V", run: "=text ${a.said}" })
             all.push(MenuRow { name: "Add a task: ${a.said}", run: "add a task ${a.said}" })
         }
         for r in a.rows { all.push(r.clone()) }
@@ -1372,10 +1657,17 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         return
     }
     let run = a.rows[row - 1].run.clone()
+    // Waiting text belongs to the choice that was on screen. Anything else picked there drops it.
+    let chooses = run == "=found" || run == "get local model" || run == "add writing model" || run.starts_with("connect ")
+    if run == "=no" || (!chooses && !a.waits_here) { a.waiting = "" }
     if run == "=guess" {
         let meant = a.guess.clone()
         remember(a, said, meant)
-        let _ = obey(mut a, meant)
+        if meant == Ask.FixCopied { fix_copied(mut a) } else { let _ = obey(mut a, meant) }
+        return
+    }
+    if run == "=copied" {
+        fix_copied(mut a)
         return
     }
     if run == "=found" {
@@ -1397,6 +1689,20 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         say("Fixing…", false)
         fix_with(mut a)
         a.sure = false
+        return
+    }
+    if run.starts_with("=text ") {
+        fix(mut a, run[6..run.len()].clone())
+        return
+    }
+    if run.starts_with("=share ") {
+        share_day(a, whole(run[7..run.len()]))
+        return
+    }
+    if run.starts_with("=copy ") {
+        let t = std.bytes.of_str(run[6..run.len()])
+        Mac.copy(t.view_of())
+        say("${run[6..run.len()]}\n\nCopied. Press ⌘V to paste.", false)
         return
     }
     if run.starts_with("=mac ") {
@@ -1494,6 +1800,7 @@ priv fn show_answer(mut a: App) needs { Mac } {
         Mac.rest()
         let ok = set(a, "writer model", a.tried) && set(a, "writer", "mac") && set(a, "ask", "mac")
         use_writer_file(mut a)
+        if ok && fix_waiting(mut a) { return }
         say(if ok { "${file_name(a.tried)} works. It fixes your text and answers now, on this Mac." } else { "I could not save that." }, false)
         return
     }
@@ -1509,6 +1816,10 @@ priv fn show_answer(mut a: App) needs { Mac } {
                 say(t, false)
                 time_to_read(mut a.s, t.len())
                 let _ = set(a, "fitness", "on")
+                match load(path_of(a, "days.txt")) {
+                    .Some(old) => { let _ = save(path_of(a, "days.txt"), with_fitness(old, iso_day(Mac.today()), t)) }
+                    .None => ()
+                }
             }
             .None => {
                 say(FITNESS_SETUP, false)
@@ -1541,7 +1852,7 @@ priv fn show_answer(mut a: App) needs { Mac } {
     }
     let fixed = clean_answer(to_text(buf, n), a.asked)
     if !is_believable(fixed, a.asked) {
-        say("I could not fix that one safely. Your text is unchanged.", false)
+        keep_text(mut a, "I could not fix that one safely.")
         return
     }
     let b = std.bytes.of_str(fixed)
@@ -1640,7 +1951,7 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
                 Mac.rest()
                 say("I can't use ${file_name(a.tried)} for writing. Nothing changed.", false)
             }
-            .Fix => say("${who_name(writer(a))} did not answer. Your text is unchanged.", false)
+            .Fix => keep_text(mut a, "${who_name(writer(a))} did not answer.")
             .Answer => say("${who_name(a.who)} did not answer.", false)
             .Count => next_account(mut a)
             .Usage => {
@@ -1660,6 +1971,9 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
         .Hide => {
             a.wish = PrivateAsk { verb: PrivateVerb.List }
             forget_said(mut a)
+            // Text waits only while its model is on the way.
+            let going = Mac.fetch_state(0)
+            if going == 0 || going >= 200 { a.waiting = "" }
             Mac.hide()
         }
     }
@@ -1788,6 +2102,7 @@ priv fn tick(mut a: App, code: u64) needs { Mac } {
     maybe_nudge(mut a)
     maybe_back_up(mut a)
     watch_fetch(mut a)
+    watch_update(mut a)
     first_choice(mut a)
 }
 
@@ -1832,6 +2147,7 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
         Mac.stop()
         return code
     }
+    a.real = true
     while true {
         let code = Mac.next_event(100)
         if code == 17 {

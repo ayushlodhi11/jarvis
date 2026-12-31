@@ -39,6 +39,12 @@ pub enum Ask {
     Writer(str)
     /// The model that hears: "get", "add" an own file, or "" to choose.
     Hearing(str)
+    /// What was done and noted: "" today, "yesterday", or "share" to copy today.
+    Day(str)
+    /// Something to keep for today: "note" or "quote", and its words.
+    Keep(str, str)
+    /// New versions: "now", "on" or "off".
+    Update(str)
     /// The login code for this site.
     Code(str)
 }
@@ -128,12 +134,21 @@ priv fn drop_to(s: str) -> str {
 pub fn understand(heard: str) -> Ask {
     let cmd = norm(heard)
     for verb in ["fix", "correct"] {
-        for what in ["this", "it", "that", "grammar", "sentence", "text", "message", "my text", "the grammar", "my grammar", "this grammar", "the sentence", "this sentence", "this text", "the text", "this message", "the message", "spelling", "my spelling", "the spelling", "this email", "my email", "this paragraph", "my grammar please"] {
+        for what in ["this", "it", "that", "grammar", "sentence", "text", "message", "my text", "my sentence", "my message", "the grammar", "my grammar", "this grammar", "the sentence", "this sentence", "this text", "the text", "this message", "the message", "spelling", "my spelling", "the spelling", "this email", "my email", "this paragraph", "my grammar please"] {
             if cmd == "${verb} ${what}" { return Ask.FixCopied }
         }
     }
     for what in ["what's next", "whats next", "what is next", "next task", "my tasks", "my task", "show my tasks", "show tasks", "list my tasks", "show my task", "what are my tasks", "my to do list", "my to-do list", "my to dos", "my to-dos", "show my to do list", "tasks", "show me my tasks", "my list", "show my list", "what is on my list", "what's on my list", "whats on my list", "to do", "todo", "todos", "to dos", "what should i do next", "what do i do next"] {
         if cmd == what { return Ask.List }
+    }
+    for what in ["my day", "today", "show my day", "my today", "what did i do today", "what did i do", "what have i done today", "what i did today", "what i did", "daily update", "my update", "my updates", "standup", "stand up", "stand-up"] { if cmd == what { return Ask.Day("") } }
+    for what in ["my day yesterday", "yesterday", "what i did yesterday", "what did i do yesterday"] { if cmd == what { return Ask.Day("yesterday") } }
+    for what in ["share my day", "copy my day", "share today", "share my update", "share my updates"] { if cmd == what { return Ask.Day("share") } }
+    for what in ["share yesterday", "copy yesterday", "share my day yesterday"] { if cmd == what { return Ask.Day("share yesterday") } }
+    for what in ["check for updates", "check for update", "update", "updates", "update app", "update nudgeos", "update yourself", "new version"] { if cmd == what { return Ask.Update("now") } }
+    for what in ["updates", "automatic updates", "auto updates", "auto update"] {
+        if cmd == "turn off ${what}" || cmd == "stop ${what}" { return Ask.Update("off") }
+        if cmd == "turn on ${what}" { return Ask.Update("on") }
     }
     for what in ["choose ai", "choose an ai", "choose my ai", "choose model", "choose a model", "model", "models", "ai", "set up ai", "local model", "change ai", "change model"] { if cmd == what { return Ask.Writer("") } }
     for what in ["get local model", "get the local model", "download local model", "download the local model", "install local model", "install the local model", "use my mac"] { if cmd == what { return Ask.Writer("mac") } }
@@ -168,7 +183,10 @@ pub fn understand(heard: str) -> Ask {
     for lead in ["shortcut for ", "change the ", "change "] {
         if !cmd.starts_with(lead) || !cmd.contains("shortcut") { continue }
         let rest = cmd[lead.len()..cmd.len()].clone()
+        // "Change the shortcut is too hard" is talk: a change names what the shortcut is for.
+        let named = lead == "shortcut for " || rest.starts_with("shortcut for ")
         for mark in [" shortcut to ", " is ", " to "] {
+            if !named && mark != " shortcut to " { continue }
             let cut = rest.split(mark)
             if cut.len() == 2 && cut[0].starts_with("shortcut for ") { cut = [cut[0][13..cut[0].len()].clone(), cut[1].clone()] }
             // The keys are taken from what was typed, because tidying drops the signs.
@@ -202,11 +220,24 @@ pub fn understand(heard: str) -> Ask {
         .None => ()
     }
     match after(heard, ["login code for", "code for", "otp for", "the code for", "get the code for"]) {
-        .Some(site) => if site.len() > 0 { return Ask.Code(site) }
+        // A site has a short name. "Code for the login page is broken" is talk.
+        .Some(site) => if site.len() > 0 && site.split(" ").len() < 4 { return Ask.Code(site) }
         .None => ()
     }
-    match after(heard, ["fix this sentence", "fix the sentence", "fix sentence", "correct this sentence", "correct the sentence", "fix the grammar", "fix grammar", "fix this text"]) {
+    for lead in ["fix:", "fix it:", "fix this:", "correct:", "correct this:"] {
+        if rawlow.starts_with(lead) { return Ask.FixSpoken(raw[lead.len()..raw.len()].trim().clone()) }
+    }
+    match after(heard, ["fix my text", "fix my sentence", "fix my message", "correct my text", "correct this text", "fix this sentence", "fix the sentence", "fix sentence", "correct this sentence", "correct the sentence", "fix the grammar", "fix grammar", "fix this text"]) {
         .Some(rest) => return Ask.FixSpoken(rest)
+        .None => ()
+    }
+    match after(heard, ["add a note", "add note", "new note", "take a note", "note to self", "note that", "note"]) {
+        .Some(rest) => return Ask.Keep("note", rest)
+        .None => ()
+    }
+    match after(heard, ["add a quote", "add quote", "save a quote", "save this quote", "quote of the day", "quote"]) {
+        // "Quote for the new laptop is too high" is about a price.
+        .Some(rest) => if !std.text.ascii_lower_str(rest).starts_with("for ") && !std.text.ascii_lower_str(rest).starts_with("from ") { return Ask.Keep("quote", rest) }
         .None => ()
     }
     match after(heard, ["add a task", "add a new task", "add task", "new task", "add a to do", "add a to-do", "add a todo", "add to do", "add todo", "remind me"]) {

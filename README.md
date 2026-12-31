@@ -4,7 +4,7 @@ Hold **⌃Space**, say what you need, let go. NudgeOS does it.
 
 <img src="docs/pictures/menu.png" alt="The NudgeOS menu" width="560">
 
-A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, asks an AI, shows your AI usage, nudges you to move in the morning, and keeps private things behind your fingerprint.
+A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, shows what you did today ready to share, asks an AI, shows your AI usage, nudges you to move in the morning, and keeps private things behind your fingerprint.
 
 - **Your voice stays on your Mac.** Speech is turned into words by a local model, never online.
 - **The app is 20 MB. You pick the models.** Speech: Parakeet (0.7 GB) or your own file. Writing: a local model (2.7 GB), your own file, or your Claude or Codex (online, no download).
@@ -22,7 +22,7 @@ You need a Mac with an Apple chip, and macOS 15 or newer. Paste this in Terminal
 curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
 ```
 
-It downloads the [latest release](https://github.com/ayushlodhi11/nudgeos/releases/latest) (20 MB), checks it, signs the app for your Mac and opens it. Then the app asks two things: what should hear you, and who should fix your text. No password, no `sudo`. Run it again to update. You can [read the script](scripts/install.sh) first.
+It downloads the [latest release](https://github.com/ayushlodhi11/nudgeos/releases/latest) (20 MB), checks it, signs the app for your Mac and opens it. Then the app asks two things: what should hear you, and who should fix your text. No password, no `sudo`. It updates itself after that. You can [read the script](scripts/install.sh) first.
 
 Then hold **⌃Space** and say "help".
 
@@ -52,6 +52,10 @@ Sample data in all pictures.
 
 <img src="docs/pictures/tasks.png" alt="Sample tasks" width="560">
 
+**My day: done, notes, quotes and fitness, ready to share**
+
+<img src="docs/pictures/day.png" alt="A sample day" width="560">
+
 **AI usage, by hour, day, week, project, model and app**
 
 <img src="docs/pictures/usage.png" alt="Sample AI usage" width="560">
@@ -79,13 +83,14 @@ Change any of them: "shortcut for tasks is control option J". Tap ⌃Space and t
 
 ## What goes online
 
-Nothing, unless you ask for it:
+Nothing, unless you ask for it. The one exception is the daily check for a new version, which you can turn off.
 
 | You say | What leaves your Mac |
 |---|---|
 | "ask Claude…" or "ask Codex…" | your question |
 | fixing text, after you connect Claude or Codex | the text you asked it to fix |
 | picking a model to download | nothing about you: it comes from Hugging Face |
+| automatic updates, once a day | a request to GitHub for the newest version, nothing about you. Off: "turn off updates" |
 | "my usage" | a request to Claude for your own limits |
 | "my fitness" | a request to Claude, which reads your GoRun challenges and Strava activities |
 | "code for…" | whatever 1Password's own tool sends |
