@@ -2,7 +2,9 @@
 
 Hold **⌃Space**, say what you need, let go. NudgeOS does it.
 
-A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, asks an AI, shows your AI usage, and keeps private things behind your fingerprint.
+<img src="docs/pictures/menu.png" alt="The NudgeOS menu" width="560">
+
+A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, asks an AI, shows your AI usage, nudges you to move in the morning, and keeps private things behind your fingerprint.
 
 - **Your voice stays on your Mac.** Speech, fixing text and answers run on local models.
 - **No account, no server, no tracking.**
@@ -30,6 +32,24 @@ Then hold **⌃Space** and say "help".
 ## Guide
 
 [**docs/GUIDE.md**](docs/GUIDE.md): set up, use and test every feature, one by one.
+
+## What it looks like
+
+Sample data in all pictures.
+
+**My tasks**
+
+<img src="docs/pictures/tasks.png" alt="Sample tasks" width="560">
+
+**AI usage, by hour, day, week, project, model and app**
+
+<img src="docs/pictures/usage.png" alt="Sample AI usage" width="560">
+
+**Health: a morning nudge, and your running challenges**
+
+<img src="docs/pictures/nudge.png" alt="A morning nudge" width="560">
+
+<img src="docs/pictures/fitness.png" alt="A sample running challenge" width="560">
 
 ## Shortcuts
 

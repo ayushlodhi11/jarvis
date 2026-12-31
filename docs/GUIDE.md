@@ -82,6 +82,12 @@ Install the command line tool of [1Password](https://developer.1password.com/doc
 
 If it misunderstands, tap ⌃Space and pick what you meant. For fixing text, tasks, usage, fitness, help and the nudge it remembers your phrase.
 
+<img src="pictures/listen.png" alt="The menu while listening, with a small red light above it" width="560">
+
+Type to search it:
+
+<img src="pictures/search.png" alt="Typing fit finds My fitness" width="560">
+
 ### Fix my text
 
 Select text in any app, press **⌃⌥F**. The fixed text takes its place. **⌘Z** undoes it. Where text cannot be changed, such as a web page, the fixed text is shown and copied instead.
@@ -91,6 +97,8 @@ Select text in any app, press **⌃⌥F**. The fixed text takes its place. **⌘
 Hold **⌃⇧Space**, talk, let go. Your words are typed where the cursor is. It never presses Return and never types into password fields.
 
 ### Tasks
+
+<img src="pictures/tasks.png" alt="A list of three sample tasks with their days" width="560">
 
 | Say | Does |
 |---|---|
@@ -102,6 +110,12 @@ Hold **⌃⇧Space**, talk, let go. Your words are typed where the cursor is. It
 Days it knows: today, tonight, tomorrow, the day after tomorrow, Friday, next week, in 3 days, 14 January, the 15th, 15/1. If it found none, it says "No date". It cannot ring you yet.
 
 ### Ask
+
+<img src="pictures/answer.png" alt="An answer from the model on your Mac" width="560">
+
+A question that may hold something private waits for your choice:
+
+<img src="pictures/care.png" alt="Ask your Mac, or ask Claude online" width="560">
 
 | Say | Who answers |
 |---|---|
@@ -122,6 +136,8 @@ This looks for common words and patterns. It cannot catch everything, so think b
 
 ### AI usage
 
+<img src="pictures/usage.png" alt="AI usage with sample numbers" width="560">
+
 Press **⌃⌥U** or say "my usage". The first page has your limits, today and this week. **→** goes deeper: hours, days, weeks, projects, models, apps. The numbers are counted on your Mac by [ccusage](https://github.com/ccusage/ccusage), with the internet blocked for it. The dollar figure is what the same use would cost on the API, not your bill.
 
 ### Private
@@ -138,16 +154,31 @@ For IDs, Wi-Fi passwords and other things nobody else should see.
 
 Every opening needs your fingerprint or Mac password. The file is encrypted, and its key is locked to this Mac's chip. **A copy of that file cannot be opened on another Mac, so make a [backup](#backup).**
 
+### Health
+
+Once a day, between 6 and 11 in the morning, NudgeOS gives you one short line to get you moving or breathing, then your next task. It waits until you are at the Mac, and it is on from the start.
+
+<img src="pictures/nudge.png" alt="A morning nudge and the next task" width="560">
+
+| Say | Does |
+|---|---|
+| "nudge me" | a nudge now |
+| "turn off the morning nudge" | stops the daily one; "turn on" brings it back |
+| "my fitness" | your running challenges: done, left, and kilometres a day |
+
+<img src="pictures/fitness.png" alt="A sample challenge: 35.5 of 60 km" width="560">
+
+"My fitness" needs [GoRun and Strava](#optional-fitness-with-gorun-and-strava). NudgeOS does not read Apple Health and gives no medical advice.
+
 ### The rest
 
 | Say | Does |
 |---|---|
-| "my fitness" | done, left, and kilometres a day |
 | "code for GitHub" | shows a login code |
-| "nudge me" | a morning nudge now |
-| "turn off the morning nudge" | stops the daily one (6 to 11 in the morning) |
 | "shortcut for tasks is control option J" | changes a shortcut |
 | "help" | everything above, in the app |
+
+<img src="pictures/help.png" alt="The first help page" width="560">
 
 ### Backup
 
