@@ -1,5 +1,5 @@
 // The thin Mac layer: one global key, the microphone, one panel, and the local speech engine.
-// Sound lives in memory only. It is never written to disk and never sent anywhere.
+// Sound lives in memory only, except in a recording the person starts. It is never sent anywhere.
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -20,7 +20,7 @@
 #include <sys/un.h>
 #include "transcribe.h"
 
-enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER };
+enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER, EV_HEARD, EV_TAPED, EV_EARLY, EV_SET, EV_SETTINGS };
 #define RATE 16000
 #define MAX_SAMPLES (RATE * 181)
 #define MIN_SAMPLES (RATE / 5)
@@ -96,6 +96,25 @@ void nos_hint(const uint8_t *text, size_t n);
 void nos_card(const uint8_t *text, size_t n);
 uint64_t nos_attached(uint8_t *out, size_t cap, uint64_t *size);
 int64_t nos_minute(void);
+uint64_t nos_ears(uint64_t on);
+uint64_t nos_overheard(uint8_t *out, size_t cap);
+uint64_t nos_test_room(const uint8_t *path, size_t n, uint64_t live);
+uint64_t nos_early(uint8_t *out, size_t cap);
+void nos_early_took(void);
+uint64_t nos_since_voice(void);
+void nos_test_heard(const uint8_t *text, size_t n);
+void nos_settings(const uint8_t *text, size_t n, uint64_t show);
+void nos_in_settings(uint64_t on);
+uint64_t nos_setting_did(uint8_t *out, size_t cap);
+uint64_t nos_login(uint64_t on);
+uint64_t nos_settings_picture(const uint8_t *path, size_t n, uint64_t page);
+uint64_t nos_record(const uint8_t *folder, size_t fn, uint8_t *out, size_t cap);
+void nos_record_stop(void);
+uint64_t nos_open_thing(const uint8_t *what, size_t n);
+uint64_t nos_is_calm(const uint8_t *what, size_t n);
+uint64_t nos_locked(void);
+uint64_t nos_clouds(uint8_t *out, size_t cap);
+uint64_t nos_make_folder(const uint8_t *path, size_t n);
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static float pcm[MAX_SAMPLES];
@@ -111,6 +130,9 @@ static uint64_t job; // the newest work asked for; older answers are dropped
 static NSPasteboard *board(void) { return test_board ?: NSPasteboard.generalPasteboard; }
 static EventHotKeyRef escRef;
 static AVAudioEngine *engine;
+static NSStatusItem *menu_item;
+static NSMutableArray<NSString *> *overheard; // talk from the room, as words, not looked at yet
+static NSString *home(void);
 static struct transcribe_model *model;
 static struct transcribe_session *session;
 static dispatch_queue_t speech;
@@ -314,6 +336,7 @@ static NSButton *small_button(NSString *title, id target, SEL does, NSView *in) 
         NSDictionary *does = @{@"v": @"paste:", @"c": @"copy:", @"x": @"cut:", @"a": @"selectAll:", @"z": @"undo:"};
         NSString *what = does[e.charactersIgnoringModifiers ?: @""];
         if (what) return [NSApp sendAction:NSSelectorFromString(what) to:nil from:self];
+        if ([e.charactersIgnoringModifiers isEqual:@","]) { post(EV_SETTINGS); return YES; }
     }
     return [super performKeyEquivalent:e];
 }
@@ -664,7 +687,12 @@ void nos_bubble(const uint8_t *text, size_t n) {
     place(view, view.arrange);
 }
 
+static uint64_t give(NSString *s, uint8_t *out, size_t cap);
+static bool in_settings;
+static void settings_say(NSString *t);
+
 void nos_menu(const uint8_t *head, size_t hn, const uint8_t *rows, size_t rn, const uint8_t *field, size_t fn, uint64_t take) {
+    if (in_settings) { settings_say(str(head, hn)); return; }
     menu.head = str(head, hn);
     menu.field.stringValue = str(field, fn);
     fill_menu(str(rows, rn));
@@ -691,6 +719,7 @@ void nos_menu(const uint8_t *head, size_t hn, const uint8_t *rows, size_t rn, co
 void nos_show(const uint8_t *text, size_t n, uint64_t live) {
     (void)live;
     NSString *t = str(text, n);
+    if (in_settings) { settings_say(t); return; }
     bool there = view.open && panel.contentView == view && (panel.visible || test_board);
     bool stay = there && !secret_view && ![t containsString:@"⌘V"];
     view.text = t;
@@ -919,36 +948,285 @@ static void wipe_copy(void);
 @implementation NosBar
 - (void)open:(id)x { (void)x; post(EV_OPEN); }
 - (void)help:(id)x { (void)x; post(EV_HELP); }
+- (void)settings:(id)x { (void)x; post(EV_SETTINGS); }
 // Opened again from Finder, Spotlight or the Dock.
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)v { (void)a; (void)v; post(EV_OPEN); return NO; }
-- (void)login:(NSMenuItem *)x {
-    SMAppService *me = SMAppService.mainAppService;
-    if (me.status == SMAppServiceStatusEnabled) [me unregisterAndReturnError:nil]; else [me registerAndReturnError:nil];
-    x.state = me.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
-}
 - (void)quit:(id)x { (void)x; wipe_copy(); nos_private_close(); nos_stop(); exit(0); }
 @end
 
 static void menu_bar(void) {
-    static NSStatusItem *item;
     static NosBar *bar;
     bar = [NosBar new];
     NSApp.delegate = bar;
-    item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    item.button.image = [NSImage imageWithSystemSymbolName:@"capsule.fill" accessibilityDescription:@"NudgeOS"];
+    menu_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    menu_item.button.image = [NSImage imageWithSystemSymbolName:@"capsule.fill" accessibilityDescription:@"NudgeOS"];
     NSMenu *m = [NSMenu new];
     [m addItemWithTitle:@"Open the menu" action:@selector(open:) keyEquivalent:@""];
+    [m addItemWithTitle:@"Settings…" action:@selector(settings:) keyEquivalent:@","];
     [m addItemWithTitle:@"Help" action:@selector(help:) keyEquivalent:@""];
     [m addItem:NSMenuItem.separatorItem];
-    NSMenuItem *at = [m addItemWithTitle:@"Start at login" action:@selector(login:) keyEquivalent:@""];
-    at.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     [m addItemWithTitle:@"Quit NudgeOS" action:@selector(quit:) keyEquivalent:@""];
     for (NSMenuItem *i in m.itemArray) i.target = bar;
-    item.menu = m;
+    menu_item.menu = m;
+}
+
+// ---- the settings window
+
+// Draws what the text says and sends back sentences. It knows no setting by itself.
+@interface NosDown : NSView
+@end
+@implementation NosDown
+- (BOOL)isFlipped { return YES; }
+@end
+
+static void setting_send(NSString *run);
+
+// A button that takes the next keys pressed: "⌃⌥J".
+@interface NosKeys : NSButton
+@property(copy) NSString *run, *was;
+@property bool taking;
+@end
+@implementation NosKeys
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)take:(id)x { (void)x; self.taking = true; self.was = self.title; self.title = @"Press keys…"; [self.window makeFirstResponder:self]; }
+- (void)drop { if (self.taking) { self.taking = false; self.title = self.was; } }
+- (BOOL)resignFirstResponder { [self drop]; return [super resignFirstResponder]; }
+- (BOOL)took:(NSEvent *)e {
+    if (!self.taking) return NO;
+    if (e.keyCode == kVK_Escape) { [self drop]; return YES; }
+    NSMutableString *s = [self.run mutableCopy];
+    NSEventModifierFlags f = e.modifierFlags;
+    if (f & NSEventModifierFlagControl) [s appendString:@"control "];
+    if (f & NSEventModifierFlagOption) [s appendString:@"option "];
+    if (f & NSEventModifierFlagShift) [s appendString:@"shift "];
+    if (f & NSEventModifierFlagCommand) [s appendString:@"command "];
+    NSString *k = [e charactersByApplyingModifiers:0] ?: @"";
+    [s appendString:[k isEqual:@" "] ? @"space" : k.uppercaseString];
+    [self drop];
+    setting_send(s);
+    return YES;
+}
+- (void)keyDown:(NSEvent *)e { if (![self took:e]) [super keyDown:e]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return [self took:e] || [super performKeyEquivalent:e]; }
+@end
+
+@interface NosSettings : NSWindow <NSToolbarDelegate, NSTextFieldDelegate>
+@property NSInteger page;
+@property(copy) NSArray<NSArray<NSString *> *> *rows;
+@property NSScrollView *scroll;
+@property NSTextField *news;
+@end
+static NosSettings *settings_window;
+static NSString *setting_run = @"";
+static NSString *const TAB_NAMES[] = {@"General", @"Voice", @"AI", @"Keys", @"Nudges", @"Apps"};
+static NSString *const TAB_SIGNS[] = {@"gearshape", @"waveform", @"sparkles", @"command", @"heart", @"square.grid.2x2"};
+enum { TAB_COUNT = 6 };
+
+static void setting_send(NSString *run) { setting_run = run ?: @""; post(EV_SET); }
+
+static NSTextField *line_of(NSString *t, CGFloat size, NSColor *c, CGFloat wide) {
+    NSTextField *l = [NSTextField wrappingLabelWithString:t];
+    l.font = [NSFont systemFontOfSize:size];
+    l.textColor = c;
+    l.selectable = NO;
+    l.preferredMaxLayoutWidth = wide;
+    NSSize s = [l.cell cellSizeForBounds:NSMakeRect(0, 0, wide, 10000)];
+    l.frame = NSMakeRect(0, 0, wide, ceil(s.height));
+    return l;
+}
+
+@implementation NosSettings
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    if ((e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask) == NSEventModifierFlagCommand) {
+        if ([self.firstResponder isKindOfClass:NosKeys.class] && [(NosKeys *)self.firstResponder took:e]) return YES;
+        NSDictionary *does = @{@"v": @"paste:", @"c": @"copy:", @"x": @"cut:", @"a": @"selectAll:", @"z": @"undo:", @"w": @"performClose:"};
+        NSString *what = does[e.charactersIgnoringModifiers ?: @""];
+        if (what) return [NSApp sendAction:NSSelectorFromString(what) to:nil from:self];
+    }
+    return [super performKeyEquivalent:e];
+}
+- (void)cancelOperation:(id)x { (void)x; [self close]; }
+- (NSArray *)names { return [NSArray arrayWithObjects:TAB_NAMES count:TAB_COUNT]; }
+- (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)t { (void)t; return self.names; }
+- (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)t { (void)t; return self.names; }
+- (NSArray *)toolbarSelectableItemIdentifiers:(NSToolbar *)t { (void)t; return self.names; }
+- (NSToolbarItem *)toolbar:(NSToolbar *)t itemForItemIdentifier:(NSString *)name willBeInsertedIntoToolbar:(BOOL)f {
+    (void)t; (void)f;
+    NSToolbarItem *i = [[NSToolbarItem alloc] initWithItemIdentifier:name];
+    i.label = name;
+    i.image = [NSImage imageWithSystemSymbolName:TAB_SIGNS[[self.names indexOfObject:name]] accessibilityDescription:name];
+    i.target = self;
+    i.action = @selector(turn:);
+    return i;
+}
+- (void)turn:(NSToolbarItem *)i { self.news.stringValue = @""; [self go:(NSInteger)[self.names indexOfObject:i.itemIdentifier]]; }
+- (void)go:(NSInteger)page {
+    self.page = page;
+    self.title = TAB_NAMES[page];
+    self.toolbar.selectedItemIdentifier = TAB_NAMES[page];
+    [self draw];
+    [self.scroll.documentView scrollPoint:NSZeroPoint];
+}
+- (NSArray<NSArray<NSString *> *> *)choices:(NSString *)run {
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSString *c in [run componentsSeparatedByString:@"|"]) {
+        NSRange eq = [c rangeOfString:@"="];
+        if (eq.length) [out addObject:@[[c substringToIndex:eq.location], [c substringFromIndex:NSMaxRange(eq)]]];
+    }
+    return out;
+}
+- (void)switched:(NSSwitch *)s { NSArray *r = [self.rows[(NSUInteger)s.tag][5] componentsSeparatedByString:@"|"]; setting_send(r[s.state == NSControlStateValueOn ? 0 : 1]); }
+- (void)picked:(NSPopUpButton *)p { NSArray *c = [self choices:self.rows[(NSUInteger)p.tag][5]]; NSUInteger i = (NSUInteger)p.indexOfSelectedItem; if (i < c.count) setting_send(c[i][1]); }
+- (void)pressed:(NSButton *)b { setting_send(self.rows[(NSUInteger)b.tag][5]); }
+- (void)entered:(NSTextField *)f {
+    NSString *t = [f.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSArray *r = self.rows[(NSUInteger)f.tag];
+    if (t.length && ![t isEqual:r[3]]) setting_send([r[5] stringByAppendingString:t]);
+}
+- (void)draw {
+    const CGFloat W = 600, L = 28, right = W - 28;
+    NosDown *d = [[NosDown alloc] initWithFrame:NSMakeRect(0, 0, W, 100)];
+    CGFloat y = 18;
+    for (NSUInteger i = 0; i < self.rows.count; i++) {
+        NSArray<NSString *> *r = self.rows[i];
+        if (r[0].integerValue != self.page) continue;
+        NSString *kind = r[1];
+        if ([kind isEqual:@"head"]) {
+            NSTextField *h = line_of(r[2], 13, NSColor.labelColor, W - 2 * L);
+            h.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+            [h setFrameOrigin:NSMakePoint(L, y + 12)];
+            [d addSubview:h];
+            y += h.frame.size.height + 22;
+            continue;
+        }
+        NSControl *c = nil;
+        CGFloat wide = 0;
+        if ([kind isEqual:@"switch"]) {
+            NSSwitch *s = [NSSwitch new];
+            s.state = [r[3] isEqual:@"on"] ? NSControlStateValueOn : NSControlStateValueOff;
+            s.action = @selector(switched:);
+            c = s;
+        } else if ([kind isEqual:@"pick"]) {
+            NSPopUpButton *p = [NSPopUpButton new];
+            for (NSArray *o in [self choices:r[5]]) [p addItemWithTitle:o[0]];
+            if (r[3].length) [p selectItemWithTitle:r[3]]; else { [p insertItemWithTitle:@"Not chosen yet" atIndex:0]; [p selectItemAtIndex:0]; }
+            p.action = @selector(picked:);
+            c = p;
+            wide = 170;
+        } else if ([kind isEqual:@"field"]) {
+            NSTextField *f = [NSTextField textFieldWithString:r[3]];
+            if (!r[3].length) f.placeholderString = r[4];
+            f.action = @selector(entered:);
+            [(NSTextFieldCell *)f.cell setSendsActionOnEndEditing:NO];
+            c = f;
+            wide = r[3].length ? 200 : 380;
+        } else if ([kind isEqual:@"button"]) {
+            c = [NSButton buttonWithTitle:r[3] target:nil action:@selector(pressed:)];
+        } else if ([kind isEqual:@"keys"]) {
+            NosKeys *k = [NosKeys buttonWithTitle:r[3] target:nil action:nil];
+            k.run = r[5];
+            k.target = k;
+            k.action = @selector(take:);
+            c = k;
+            wide = 130;
+        } else if (r[3].length) {
+            c = [NSTextField labelWithString:r[3]];
+            ((NSTextField *)c).textColor = NSColor.secondaryLabelColor;
+        }
+        c.tag = (NSInteger)i;
+        if (c && ![kind isEqual:@"keys"]) c.target = self;
+        c.accessibilityLabel = r[2];
+        [c sizeToFit];
+        NSSize size = c ? c.frame.size : NSZeroSize;
+        if (wide) size.width = wide;
+        CGFloat room = right - L - size.width - 18;
+        NSTextField *l = line_of(r[2], 13, NSColor.labelColor, room);
+        bool example = [kind isEqual:@"field"] && !r[3].length;
+        NSTextField *note = r[4].length && !example ? line_of(r[4], 11, NSColor.secondaryLabelColor, room) : nil;
+        CGFloat tall = l.frame.size.height + (note ? note.frame.size.height + 2 : 0);
+        CGFloat row = MAX(tall, size.height) + 16;
+        [l setFrameOrigin:NSMakePoint(L, y + (row - tall) / 2)];
+        [d addSubview:l];
+        if (note) { [note setFrameOrigin:NSMakePoint(L, y + (row - tall) / 2 + l.frame.size.height + 2)]; [d addSubview:note]; }
+        if (c) { c.frame = NSMakeRect(right - size.width, y + (row - size.height) / 2, size.width, size.height); [d addSubview:c]; }
+        y += row;
+        NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(L, y, right - L, 1)];
+        rule.boxType = NSBoxSeparator;
+        [d addSubview:rule];
+        y += 1;
+    }
+    [d setFrameSize:NSMakeSize(W, MAX(y + 14, self.scroll.contentSize.height))];
+    self.scroll.documentView = d;
+}
+@end
+
+static void settings_say(NSString *t) { settings_window.news.stringValue = [t stringByReplacingOccurrencesOfString:@"\n" withString:@"  "]; }
+void nos_in_settings(uint64_t on) { in_settings = on != 0; if (on) settings_say(@""); }
+uint64_t nos_setting_did(uint8_t *out, size_t cap) { NSString *s = setting_run; setting_run = @""; return give(s, out, cap); }
+
+uint64_t nos_login(uint64_t on) {
+    SMAppService *me = SMAppService.mainAppService;
+    if (test_board) return 0;
+    if (on == 1) [me registerAndReturnError:nil];
+    if (on == 0) [me unregisterAndReturnError:nil];
+    return me.status == SMAppServiceStatusEnabled ? 1 : 0;
+}
+
+void nos_settings(const uint8_t *text, size_t n, uint64_t show) {
+    if (!show && !settings_window.visible) return;
+    NSMutableArray *rows = [NSMutableArray new];
+    for (NSString *l in [str(text, n) componentsSeparatedByString:@"\x1e"]) {
+        NSArray *p = [l componentsSeparatedByString:@"\x1f"];
+        if (p.count == 6) [rows addObject:p];
+    }
+    if (!settings_window) {
+        NosSettings *w = [[NosSettings alloc] initWithContentRect:NSMakeRect(0, 0, 600, 470)
+                                                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        w.releasedWhenClosed = NO;
+        w.scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 40, 600, 430)];
+        w.scroll.hasVerticalScroller = YES;
+        w.scroll.drawsBackground = NO;
+        w.scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [w.contentView addSubview:w.scroll];
+        w.news = [NSTextField labelWithString:@""];
+        w.news.frame = NSMakeRect(28, 11, 544, 18);
+        w.news.font = [NSFont systemFontOfSize:12];
+        w.news.textColor = NSColor.secondaryLabelColor;
+        w.news.lineBreakMode = NSLineBreakByTruncatingTail;
+        [w.contentView addSubview:w.news];
+        NSToolbar *t = [[NSToolbar alloc] initWithIdentifier:@"settings"];
+        t.delegate = w;
+        t.displayMode = NSToolbarDisplayModeIconAndLabel;
+        w.toolbar = t;
+        w.toolbarStyle = NSWindowToolbarStylePreference;
+        [w center];
+        settings_window = w;
+    }
+    settings_window.rows = rows;
+    if (!show) { NSPoint at = settings_window.scroll.contentView.bounds.origin; [settings_window draw]; [settings_window.scroll.documentView scrollPoint:at]; return; }
+    settings_say(@"");
+    [settings_window go:(NSInteger)MIN(show - 1, (uint64_t)TAB_COUNT - 1)];
+    if (test_board) return;
+    [NSApp activateIgnoringOtherApps:YES];
+    [settings_window makeKeyAndOrderFront:nil];
+    [settings_window makeFirstResponder:nil];
+}
+
+uint64_t nos_settings_picture(const uint8_t *path, size_t n, uint64_t page) {
+    (void)page;
+    if (!settings_window) return 1;
+    NSView *v = settings_window.contentView.superview ?: settings_window.contentView;
+    [v layoutSubtreeIfNeeded];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+    NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+    if (!rep) return 1;
+    [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+    return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:str(path, n) atomically:YES] ? 0 : 1;
 }
 
 uint64_t nos_start(void) {
     queue = [NSMutableArray new];
+    overheard = [NSMutableArray new];
     speech = dispatch_queue_create("nudgeos.speech", DISPATCH_QUEUE_SERIAL);
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -1019,6 +1297,8 @@ static void set_recording(bool on) {
     pthread_mutex_unlock(&lock);
 }
 
+static void sound_in(AVAudioPCMBuffer *b);
+
 static void convert(AVAudioConverter *conv, AVAudioPCMBuffer *in) {
     AVAudioFrameCount cap = (AVAudioFrameCount)(in.frameLength * (RATE / in.format.sampleRate)) + 64;
     AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:conv.outputFormat frameCapacity:cap];
@@ -1030,14 +1310,175 @@ static void convert(AVAudioConverter *conv, AVAudioPCMBuffer *in) {
         given = YES;
         return *st == AVAudioConverterInputStatus_HaveData ? in : nil;
     }];
-    if (!err && out.frameLength) add_samples(out.floatChannelData[0], out.frameLength);
+    if (!err && out.frameLength) sound_in(out);
 }
 
 static AVAudioFormat *mono16k(void) {
     return [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:RATE channels:1 interleaved:NO];
 }
 
-uint64_t nos_mic_start(void) {
+// One microphone for three uses: talking with the keys held, listening all the time, and recording.
+static bool ears_on;            // listening all the time
+static AVAudioFile *tape;       // the recording being made
+static NSString *tape_path;
+#define EAR_MAX (RATE * 20)
+#define PRE (RATE * 3 / 10)
+static float ear[EAR_MAX + PRE], before[PRE];
+static size_t ear_n, before_n, still;
+static float hush = 0.003f;     // how loud this room is when nobody speaks
+static bool talking;
+#define EARLY (RATE / 5)        // 0.2 s of quiet: look at the words already
+#define PAUSE (RATE / 2)        // 0.5 s: that was the end of it
+static int hearing;             // pieces waiting for the speech engine
+
+static void ear_drop(void) {
+    memset(ear, 0, sizeof ear);
+    memset(before, 0, sizeof before);
+    ear_n = before_n = still = 0;
+    talking = false;
+}
+
+static uint64_t turn;           // goes up with every sound of a voice, so an early reading knows it is old
+static uint64_t voice_ms;       // when a voice was last heard
+static uint64_t read_turn;      // the early reading: for which turn, and its words
+static NSString *read_words;
+static uint64_t early_turn;     // the turn of the early words waiting to be looked at
+static NSString *early_words = @"";
+
+static NSString *to_words(const float *p, size_t n) {
+    struct transcribe_run_params rp;
+    transcribe_run_params_init(&rp);
+    if (!session || transcribe_run(session, p, (int)n, &rp) != TRANSCRIBE_OK) return @"";
+    NSString *got = [NSString stringWithUTF8String:transcribe_full_text(session) ?: ""] ?: @"";
+    return [got stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+// To words, and the sound is gone. `early` is in the middle of a pause that may be the end: those words are only
+// looked at, and used again if nothing more comes. Sound with no voice in it never gets this far.
+static void ear_send(bool early) {
+    size_t n = ear_n;
+    pthread_mutex_lock(&lock);
+    uint64_t mine = turn;
+    bool busy = hearing > (early ? 0 : 3);
+    if (!busy) hearing++;
+    pthread_mutex_unlock(&lock);
+    float *copy = !busy && n >= RATE * 4 / 10 ? malloc(n * sizeof(float)) : NULL;
+    if (copy) memcpy(copy, ear, n * sizeof(float));
+    if (!early) ear_drop();
+    if (!copy) {
+        pthread_mutex_lock(&lock);
+        if (!busy) hearing--;
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    dispatch_async(speech, ^{
+        pthread_mutex_lock(&lock);
+        NSString *got = !early && read_words && read_turn == mine ? read_words : nil;
+        bool old = early && turn != mine;
+        pthread_mutex_unlock(&lock);
+        if (!got && !old) got = to_words(copy, n);
+        memset(copy, 0, n * sizeof(float));
+        free(copy);
+        pthread_mutex_lock(&lock);
+        hearing--;
+        bool send = got.length && !old;
+        if (early) {
+            old = old || turn != mine;
+            send = send && !old;
+            if (send) { read_words = got; read_turn = mine; early_words = got; early_turn = mine; }
+        } else {
+            read_words = nil;
+            if (send) [overheard addObject:got];
+        }
+        pthread_mutex_unlock(&lock);
+        if (send) post(early ? EV_EARLY : EV_HEARD);
+    });
+}
+
+// The words so far, while the pause still lasts. Nothing when talk went on.
+uint64_t nos_early(uint8_t *out, size_t cap) {
+    pthread_mutex_lock(&lock);
+    NSString *s = early_turn == turn ? early_words : @"";
+    early_words = @"";
+    pthread_mutex_unlock(&lock);
+    return give(s, out, cap);
+}
+
+// They were enough: the same sound does not come again.
+static bool taken;
+void nos_early_took(void) {
+    pthread_mutex_lock(&lock);
+    if (early_turn == turn) taken = true;
+    pthread_mutex_unlock(&lock);
+}
+
+uint64_t nos_since_voice(void) { return voice_ms ? nos_now_ms() - voice_ms : 0; }
+
+// Splits the sound at pauses, 20 ms at a time. Only talk is kept, and only until it is words.
+static void ear_add(const float *p, size_t n) {
+    for (size_t at = 0; at < n; at += 320) {
+        size_t k = MIN((size_t)320, n - at);
+        float sum = 0;
+        for (size_t i = 0; i < k; i++) sum += p[at + i] * p[at + i];
+        float loud = sqrtf(sum / k);
+        bool voice = loud > MAX(0.006f, hush * 3);
+        // The room: quickly down, slowly up, so a fan that starts is soon part of it.
+        hush = loud < hush ? hush * 0.9f + loud * 0.1f : MIN(hush * 1.0015f + 0.000001f, 0.05f);
+        if (!talking) {
+            if (voice) {
+                memcpy(ear, before, before_n * sizeof(float));
+                ear_n = before_n;
+                before_n = 0;
+                talking = true;
+                still = 0;
+            } else {
+                // A little from before the first sound, or "Jarvis" would start with "arvis".
+                if (before_n + k > PRE) {
+                    size_t cut = before_n + k - PRE;
+                    memmove(before, before + cut, (before_n - cut) * sizeof(float));
+                    before_n -= cut;
+                }
+                memcpy(before + before_n, p + at, k * sizeof(float));
+                before_n += k;
+                continue;
+            }
+        }
+        memcpy(ear + ear_n, p + at, k * sizeof(float));
+        ear_n += k;
+        pthread_mutex_lock(&lock);
+        bool gone = taken; // looked at before new talk clears it, so an accepted reading never comes twice
+        if (voice) { turn++; voice_ms = nos_now_ms(); taken = false; }
+        pthread_mutex_unlock(&lock);
+        size_t was = still;
+        still = voice ? 0 : still + k;
+        if (gone) { ear_drop(); continue; }
+        if (was < EARLY && still >= EARLY) ear_send(true);
+        if (still >= PAUSE || ear_n + 320 > EAR_MAX) ear_send(false);
+    }
+}
+
+static void sound_in(AVAudioPCMBuffer *b) {
+    const float *p = b.floatChannelData[0];
+    size_t n = b.frameLength;
+    add_samples(p, n);
+    @synchronized (queue) { if (tape) [tape writeFromBuffer:b error:nil]; }
+    pthread_mutex_lock(&lock);
+    bool keys = recording, all = ears_on || tape;
+    pthread_mutex_unlock(&lock);
+    // While the keys are held it is for us already, except that a recording keeps everything.
+    if (all && (!keys || tape)) ear_add(p, n); else if (talking || before_n) ear_drop();
+}
+
+static void engine_down(void) {
+    if (!engine) return;
+    [engine.inputNode removeTapOnBus:0];
+    [engine stop];
+    engine = nil;
+    ear_drop();
+}
+
+static uint64_t engine_up(void) {
+    if (engine) return 0;
     AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     if (st == AVAuthorizationStatusNotDetermined)
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL ok) { (void)ok; }];
@@ -1048,16 +1489,163 @@ uint64_t nos_mic_start(void) {
     if (f.sampleRate <= 0 || f.channelCount == 0) { engine = nil; return 2; }
     AVAudioConverter *conv = [[AVAudioConverter alloc] initFromFormat:f toFormat:mono16k()];
     if (!conv) { engine = nil; return 2; }
-    set_recording(true);
-    [in installTapOnBus:0 bufferSize:2048 format:f block:^(AVAudioPCMBuffer *b, AVAudioTime *t) { (void)t; convert(conv, b); }];
+    [in installTapOnBus:0 bufferSize:1024 format:f block:^(AVAudioPCMBuffer *b, AVAudioTime *t) { (void)t; convert(conv, b); }];
     NSError *err = nil;
     if (![engine startAndReturnError:&err]) {
         [in removeTapOnBus:0];
-        set_recording(false);
         engine = nil;
         return 2;
     }
+    static bool watched;
+    if (!watched) {
+        watched = true;
+        // Another microphone was plugged in or taken away: start again with the one there is now.
+        [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+            if (n.object != engine) return;
+            engine_down();
+            if (ears_on || tape || recording) engine_up();
+        }];
+    }
     return 0;
+}
+
+static void engine_rest(void) { if (!ears_on && !tape && !recording) engine_down(); }
+
+uint64_t nos_mic_start(void) {
+    set_recording(true);
+    uint64_t r = engine_up();
+    if (r) set_recording(false);
+    return r;
+}
+
+// Listening all the time, on or off. Asked again and again, so a microphone that was away comes back.
+uint64_t nos_ears(uint64_t on) {
+    bool was = ears_on;
+    pthread_mutex_lock(&lock);
+    ears_on = on != 0;
+    pthread_mutex_unlock(&lock);
+    if (was != ears_on && menu_item)
+        menu_item.button.image = [NSImage imageWithSystemSymbolName:ears_on ? @"ear" : @"capsule.fill" accessibilityDescription:ears_on ? @"NudgeOS, always listening" : @"NudgeOS"];
+    // A recording goes on without always listening, and its microphone is brought back as well.
+    if (!on && !tape) { engine_rest(); return 0; }
+    if (test_board || engine) return 0;
+    static uint64_t next;
+    if (was && nos_now_ms() < next) return 0;
+    next = nos_now_ms() + 10000;
+    return engine_up();
+}
+
+// The oldest piece of talk that is waiting.
+uint64_t nos_overheard(uint8_t *out, size_t cap) {
+    pthread_mutex_lock(&lock);
+    NSString *s = overheard.count ? overheard.firstObject : @"";
+    if (overheard.count) [overheard removeObjectAtIndex:0];
+    pthread_mutex_unlock(&lock);
+    return give(s, out, cap);
+}
+
+void nos_test_heard(const uint8_t *text, size_t n) {
+    if (!test_board) return;
+    pthread_mutex_lock(&lock);
+    [overheard addObject:str(text, n)];
+    pthread_mutex_unlock(&lock);
+}
+
+// For test runs: this file is what the room sounds like. It comes in at the size a microphone gives.
+uint64_t nos_test_room(const uint8_t *path, size_t n, uint64_t live) {
+    AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:str(path, n)] error:nil];
+    if (!file) return 1;
+    AVAudioConverter *conv = [[AVAudioConverter alloc] initFromFormat:file.processingFormat toFormat:mono16k()];
+    AVAudioPCMBuffer *b = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:1024];
+    dispatch_block_t play = ^{
+        while (file.framePosition < file.length && [file readIntoBuffer:b frameCount:1024 error:nil] && b.frameLength) {
+            convert(conv, b);
+            if (live) usleep((useconds_t)(b.frameLength * 1e6 / file.processingFormat.sampleRate));
+        }
+        post(EV_TICK);
+    };
+    if (live) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), play); else play();
+    return 0;
+}
+
+// A recording goes into this folder, named by its time. It is written as it comes, so a crash loses nothing. Its path, or nothing.
+uint64_t nos_record(const uint8_t *folder, size_t fn, uint8_t *out, size_t cap) {
+    if (tape) return 0;
+    NSString *dir = str(folder, fn);
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    NSDateFormatter *df = [NSDateFormatter new];
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    df.dateFormat = @"yyyy-MM-dd HH.mm.ss";
+    NSString *p = [dir stringByAppendingPathComponent:[df stringFromDate:NSDate.date]];
+    NSURL *u = [NSURL fileURLWithPath:[p stringByAppendingString:@".caf"]];
+    AVAudioFile *t = [[AVAudioFile alloc] initForWriting:u settings:@{AVFormatIDKey: @(kAudioFormatLinearPCM), AVSampleRateKey: @RATE, AVNumberOfChannelsKey: @1, AVLinearPCMBitDepthKey: @16}
+                                            commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:nil];
+    if (!t) return 0;
+    chmod(u.fileSystemRepresentation, 0600);
+    @synchronized (queue) { tape = t; }
+    tape_path = p;
+    if (!test_board && engine_up()) {
+        @synchronized (queue) { tape = nil; }
+        [NSFileManager.defaultManager removeItemAtURL:u error:nil];
+        return 0;
+    }
+    return give(p, out, cap);
+}
+
+// Ends the recording. The big file becomes a small .m4a; if that fails, the big one stays.
+void nos_record_stop(void) {
+    if (!tape) return;
+    // The microphone first, so nothing comes in, then the last words, then the rest goes.
+    if (engine) { [engine.inputNode removeTapOnBus:0]; [engine stop]; engine = nil; }
+    @synchronized (queue) { tape = nil; }
+    if (ear_n) ear_send(false);
+    ear_drop();
+    if (ears_on && !test_board) engine_up();
+    dispatch_async(speech, ^{ post(EV_TAPED); });
+    NSURL *from = [NSURL fileURLWithPath:[tape_path stringByAppendingString:@".caf"]], *to = [NSURL fileURLWithPath:[tape_path stringByAppendingString:@".m4a"]];
+    AVAssetExportSession *x = [[AVAssetExportSession alloc] initWithAsset:[AVURLAsset assetWithURL:from] presetName:AVAssetExportPresetAppleM4A];
+    x.outputURL = to;
+    x.outputFileType = AVFileTypeAppleM4A;
+    [x exportAsynchronouslyWithCompletionHandler:^{
+        if (x.status != AVAssetExportSessionStatusCompleted) return;
+        chmod(to.fileSystemRepresentation, 0600);
+        [NSFileManager.defaultManager removeItemAtURL:from error:nil];
+    }];
+}
+
+// A web page, a file or folder, or an app by name. 0 opened, 1 not found.
+static NSString *thing_path(NSString *s, bool *app) {
+    *app = false;
+    if ([s hasPrefix:@"~/"]) return [home() stringByAppendingString:[s substringFromIndex:1]];
+    if ([s hasPrefix:@"/"]) return s;
+    for (NSString *d in @[@"/Applications", [home() stringByAppendingString:@"/Applications"], @"/System/Applications", @"/System/Applications/Utilities", @"/Applications/Utilities"])
+        for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:d error:nil])
+            if ([f.pathExtension isEqual:@"app"] && [f.stringByDeletingPathExtension caseInsensitiveCompare:s] == NSOrderedSame) { *app = true; return [d stringByAppendingPathComponent:f]; }
+    return nil;
+}
+
+uint64_t nos_open_thing(const uint8_t *what, size_t n) {
+    NSString *s = str(what, n);
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    if ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"]) {
+        NSURL *u = [NSURL URLWithString:s];
+        return u && (test_board || [ws openURL:u]) ? 0 : 1;
+    }
+    bool app;
+    NSString *p = thing_path(s, &app);
+    if (!p || ![NSFileManager.defaultManager fileExistsAtPath:p]) return 1;
+    return test_board || [ws openURL:[NSURL fileURLWithPath:p]] ? 0 : 1;
+}
+
+// A file may be a program (.command), and a folder may be an app, so only plain folders count.
+uint64_t nos_is_calm(const uint8_t *what, size_t n) {
+    NSString *s = str(what, n);
+    if ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"]) return 1;
+    bool app, folder = false;
+    NSString *p = thing_path(s, &app);
+    if (app || !p) return 1;
+    NSURL *real = [NSURL fileURLWithPath:p].URLByResolvingSymlinksInPath;
+    return [NSFileManager.defaultManager fileExistsAtPath:real.path isDirectory:&folder] && folder && ![NSWorkspace.sharedWorkspace isFilePackageAtPath:real.path] ? 1 : 0;
 }
 
 static void send_to_engine(void) {
@@ -1086,12 +1674,12 @@ static void send_to_engine(void) {
 }
 
 void nos_mic_stop(uint64_t keep) {
-    if (engine) {
-        [engine.inputNode removeTapOnBus:0];
-        [engine stop];
-        engine = nil;
-    }
-    set_recording(false);
+    // The last sound comes first, then the end.
+    if (engine && !ears_on && !tape) { [engine.inputNode removeTapOnBus:0]; [engine stop]; engine = nil; }
+    pthread_mutex_lock(&lock);
+    recording = false;
+    level = 0;
+    pthread_mutex_unlock(&lock);
     if (keep) { send_to_engine(); return; }
     pthread_mutex_lock(&lock);
     memset(pcm, 0, sizeof pcm);
@@ -1182,6 +1770,12 @@ uint64_t nos_hour(void) {
     return (uint64_t)t.tm_hour;
 }
 
+uint64_t nos_locked(void) {
+    if (test_board) return NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_LOCKED"] ? 1 : 0;
+    NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    return !s || [s[@"CGSSessionScreenIsLocked"] boolValue] ? 1 : 0;
+}
+
 uint64_t nos_there(void) {
     NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     if (!s || [s[@"CGSSessionScreenIsLocked"] boolValue]) return 0;
@@ -1195,6 +1789,7 @@ static NSString *home(void) { return NSProcessInfo.processInfo.environment[@"HOM
 static NSString *find_program(NSString *name) {
     NSMutableArray *dirs = [@[[home() stringByAppendingString:@"/.local/bin"], @"/opt/homebrew/bin", @"/usr/local/bin"] mutableCopy];
     for (NSString *d in @[@"/.bun/bin", @"/.volta/bin", @"/.npm-global/bin"]) [dirs addObject:[home() stringByAppendingString:d]];
+    if (test_board) [dirs setArray:@[dirs[0]]]; // a test sees only its own stand-ins, never the real ones of this Mac
     NSString *nvm = [home() stringByAppendingString:@"/.nvm/versions/node"];
     NSArray *nodes = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:nvm error:nil] sortedArrayUsingComparator:^(NSString *a, NSString *b) { return [b compare:a options:NSNumericSearch]; }];
     for (NSString *v in nodes) [dirs addObject:[NSString stringWithFormat:@"%@/%@/bin", nvm, v]];
@@ -1263,6 +1858,7 @@ static NSString *fitness_facts(NSString *raw) {
 
 uint64_t nos_tool(const uint8_t *name, size_t nn, const uint8_t *args, size_t an, const uint8_t *in, size_t il, const uint8_t *folder, size_t fl) {
     NSString *n = str(name, nn), *path = find_program(n), *other = str(folder, fl);
+    if ([n isEqual:@"zsh"]) path = @"/bin/zsh"; // a shortcut the person wrote
     if (!path) return 1;
     NSArray *list = [str(args, an) componentsSeparatedByString:@"\x1e"];
     NSData *input = [NSData dataWithBytes:in length:il];
@@ -2149,6 +2745,29 @@ static bool bload(void) {
 void nos_backup_forget(void) {
     btest = nil;
     if (!test_board) SecItemDelete((CFDictionaryRef)bitem());
+}
+
+uint64_t nos_clouds(uint8_t *out, size_t cap) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray *rows = [NSMutableArray new];
+    void (^add)(NSString *, NSString *, NSString *) = ^(NSString *name, NSString *who, NSString *in) {
+        BOOL dir = NO;
+        NSString *row = [NSString stringWithFormat:@"%@\t%@\t%@/NudgeOS", name, who, in];
+        if ([fm fileExistsAtPath:in isDirectory:&dir] && dir && [row componentsSeparatedByString:@"\t"].count == 3 && ![row containsString:@"\n"]) [rows addObject:row];
+    };
+    NSString *cloud = [home() stringByAppendingString:@"/Library/CloudStorage"];
+    for (NSString *n in [[fm contentsOfDirectoryAtPath:cloud error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *in = [cloud stringByAppendingPathComponent:n];
+        if ([n hasPrefix:@"GoogleDrive-"]) add(@"Google Drive", [n substringFromIndex:12], [in stringByAppendingString:@"/My Drive"]);
+        else if ([n hasPrefix:@"Dropbox"]) add(@"Dropbox", @"", in);
+        else if ([n hasPrefix:@"OneDrive"]) add(@"OneDrive", @"", in);
+    }
+    add(@"iCloud Drive", @"your Apple account", [home() stringByAppendingString:@"/Library/Mobile Documents/com~apple~CloudDocs"]);
+    return give([rows componentsJoinedByString:@"\n"], out, cap);
+}
+
+uint64_t nos_make_folder(const uint8_t *path, size_t n) {
+    return [NSFileManager.defaultManager createDirectoryAtPath:str(path, n) withIntermediateDirectories:YES attributes:nil error:nil] ? 0 : 1;
 }
 
 uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap) {

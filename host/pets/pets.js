@@ -20,7 +20,7 @@ function petSvg(k,pose,size){
   Cat:`<g class="earL"><path d="M27 40Q24 14 31 12Q40 14 52 26Z" fill="${c}"/><path d="M32 33Q30 20 33 19Q38 21 44 28Z" fill="${i}"/></g><path d="M93 40Q96 14 89 12Q80 14 68 26Z" fill="${c}"/><path d="M88 33Q90 20 87 19Q82 21 76 28Z" fill="${i}"/>`,
   Fox:`<g class="earL"><path d="M25 42Q18 8 27 6Q40 10 53 27Z" fill="${c}"/><path d="M24 24Q21 8 27 6Q33 8 38 13Z" fill="${i}"/></g><path d="M95 42Q102 8 93 6Q80 10 67 27Z" fill="${c}"/><path d="M96 24Q99 8 93 6Q87 8 82 13Z" fill="${i}"/>`,
   Panda:`<g class="earL"><circle cx="32" cy="24" r="12" fill="${s}"/></g><circle cx="88" cy="24" r="12" fill="${s}"/>`,
-  Bunny:`<g class="earL"><path d="M36 34Q24 -4 38 -5Q52 -4 52 28Z" fill="${c}" stroke="#B79CBB" stroke-width="1.8"/><path d="M40 26Q33 3 39 2Q46 3 47 25Z" fill="${i}"/></g><path d="M84 34Q96 -4 82 -5Q68 -4 68 28Z" fill="${c}" stroke="#B79CBB" stroke-width="1.8"/><path d="M80 26Q87 3 81 2Q74 3 73 25Z" fill="${i}"/>`,
+  Bunny:`<g class="earL"><path d="M36 34Q24 -4 38 -5Q52 -4 52 28Z" fill="${c}" stroke="#B79CBB" stroke-width="1.8"/><path d="M40 26Q33 3 39 2Q46 3 47 25Z" fill="${i}"/></g><g class="earR"><path d="M84 34Q96 -4 82 -5Q68 -4 68 28Z" fill="${c}" stroke="#B79CBB" stroke-width="1.8"/><path d="M80 26Q87 3 81 2Q74 3 73 25Z" fill="${i}"/></g>`,
   Frog:`<circle cx="37" cy="25" r="14" fill="${c}"/><circle cx="83" cy="25" r="14" fill="${c}"/>`,
   Dragon:`<g class="earL"><path d="M34 32Q24 20 26 10Q40 12 47 25Z" fill="${i}"/></g><path d="M86 32Q96 20 94 10Q80 12 73 25Z" fill="${i}"/><path d="M52 21L60 8L68 21Z" fill="${s}"/>`,
   Penguin:`<path d="M56 20Q50 8 60 9Q58 13 64 10Q68 12 64 20Z" fill="${c}"/>`,Dog:''}[k];
@@ -31,7 +31,7 @@ function petSvg(k,pose,size){
   Panda:`<circle cx="82" cy="112" r="6" fill="${s}"/>`,Bunny:`<circle cx="84" cy="112" r="9" fill="${b}" stroke="${s}" stroke-width="1.5"/>`,
   Frog:'',Penguin:`<path d="M76 114L94 120L78 122Z" fill="${s}"/>`,
   Dragon:`<path d="M76 104Q100 120 108 96" fill="none" stroke="${c}" stroke-width="10" stroke-linecap="round"/><path d="M99 98L109 80L117 98Z" fill="${i}"/>`}[k];
- const wings=k=='Dragon'?`<path d="M42 92Q18 76 14 92Q24 92 24 100Q32 98 42 104Z" fill="${i}"/><path d="M78 92Q102 76 106 92Q96 92 96 100Q88 98 78 104Z" fill="${i}"/>`:'';
+ const wings=k=='Dragon'?`<path class="wL" d="M42 92Q18 76 14 92Q24 92 24 100Q32 98 42 104Z" fill="${i}"/><path class="wR" d="M78 92Q102 76 106 92Q96 92 96 100Q88 98 78 104Z" fill="${i}"/>`:'';
  const head=k=='Fox'?`<path d="M60 20C88 20 98 38 98 52C98 68 80 82 60 82C40 82 22 68 22 52C22 38 32 20 60 20Z" fill="${c}" stroke="${o}" stroke-width="1.8"/><path d="M23 56Q40 50 60 66Q80 50 97 56C94 70 78 82 60 82C42 82 26 70 23 56Z" fill="${b}"/>`
   :`<path d="M60 19C86 19 98 35 98 52C98 70 82 82 60 82C38 82 22 70 22 52C22 35 34 19 60 19Z" fill="${c}" stroke="${o}" stroke-width="1.8"/>`;
  const marks={Cat:`<path d="M60 20V31M51 21L53 29M69 21L67 29" stroke="${s}" stroke-width="4" stroke-linecap="round"/><ellipse cx="60" cy="68" rx="17" ry="11" fill="${b}"/>`,

@@ -6,10 +6,14 @@ namespace nudgeos
 @derive(Eq)
 pub struct MenuRow { name: str, hint: str = "", run: str }
 
-priv const FEATURES: [[str; 4]; 20] = [
+priv const FEATURES: [[str; 4]; 26] = [
     ["Fix my text", "type it here, or select it and press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
     ["Health nudges", "\"water every 3 hours\"", "health", "nudge water meditate move stretch break vitamins remind reminder fitness"],
     ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
+    ["Jarvis (beta)", "say \"Jarvis, ...\" without keys", "listening", "always listening wake word voice hands free on dictation"],
+    ["Record a voice note", "saved with its words, on this Mac", "record", "recording memo audio meeting"],
+    ["My shortcuts", "one word that opens, copies or runs", "my shortcuts", "quick words custom launch script open"],
+    ["Recent", "what you asked lately", "recent", "history again last"],
     ["My tasks", "{tasks}   \"what's next?\"", "what's next", "todo to-do list next"],
     ["Add a task", "{new task}   \"add a task, call the bank tomorrow\"", "add a task ", "new todo remind reminder"],
     ["Finish a task", "\"done with the bank\"", "done with ", "tick complete"],
@@ -25,6 +29,8 @@ priv const FEATURES: [[str; 4]; 20] = [
     ["Login codes", "\"code for GitHub\"", "code for ", "otp totp 2fa"],
     ["Change my pet", "eight to choose from", "my pet", "cat dog fox panda penguin bunny frog dragon animal character name"],
     ["Backup", "\"set up backup\"  \"restore\"", "backup", "drive icloud save copy recovery back up"],
+    ["Settings", "⌘,   voice, AI, keys, nudges, apps", "settings", "preferences config connect apps options models shortcuts"],
+    ["What's new", "a short walk through it", "what's new", "news features changes release"],
     ["Help", "\"what can you do?\"", "help", "shortcuts guide keys settings"],
     ["Check for updates", "else once a day by itself", "check for updates", "new version automatic"],
 ]
@@ -74,12 +80,17 @@ pub fn ask_line(who: str, q: str) -> str {
     if who == "claude" || who == "codex" { "Ask ${who_name(who)}: ${q}" } else { "Ask your Mac: ${q}" }
 }
 
-priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
+pub fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
     match ask {
         .Add(t) => if t.len() > 0 { "Add a task: ${task_line(new_task(t, today), today)}" } else { "" }
         .Done(t) => if t.len() > 0 { "Finish: ${t}" } else { "" }
         .Question(who, q) => ask_line(if who.len() > 0 { who } else { usual.clone() }, q)
         .Code(site) => "Login code for ${site}"
+        .Always(how) => if how == "on" { "Listen all the time" } else if how == "off" { "Stop listening all the time" } else if how == "type" { "Type everything I say" } else { "Always listening" }
+        .WakeName(name) => "Wake me with \"${name}\""
+        .MakeQuick(q) => if q.len() > 0 { "New shortcut: ${q}" } else { "My shortcuts" }
+        .DropQuick(word) => "Remove the shortcut ${word}"
+        .Record(how) => if how == "start" { "Record a voice note" } else if how == "stop" { "Stop recording" } else { "My recordings" }
         .Backup(how) => if how == "set" { "Choose where the backup goes" } else if how == "now" { "Back up now" } else if how == "off" { "Turn off the backup" } else if how == "restore" { "Restore from a backup file" } else { "Backup" }
         .Hearing(what) => if what == "get" { "Get the speech model" } else if what == "add" { "Use my own speech model" } else { "Choose speech model" }
         .Writer(who) => if who == "add" { "Use my own writing model" } else if who == "mac" { "Get the local writing model" } else if who.len() > 0 { "Let ${who_name(who)} fix text and answer" } else { "Choose my AI" }
@@ -91,6 +102,8 @@ priv fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
         .PetName(name) => "Call my pet ${name}"
         .Undo => "Undo the last change to my tasks"
         .CopyLast => "Copy the last answer"
+        .NudgeSet(on) => if on { "Turn on all health nudges" } else { "Turn off all health nudges" }
+        .Answerer(who) => "Let ${who_name(who)} answer my questions"
         .SetKeys(name, keys) => "Shortcut for ${name}: ${keys}"
         .Private(rest) => if rest.len() > 0 { "Private" } else { "" }
         _ => ""

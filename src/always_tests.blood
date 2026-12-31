@@ -1,0 +1,144 @@
+namespace nudgeos
+
+test "only the name wakes it" {
+    assert called("Jarvis, set my reminder.", "Jarvis", 0, false) == Called.Words("set my reminder")
+    assert called("Hey Jarvis!", "Jarvis", 0, false) == Called.Name
+    assert called("Jervis what's next?", "Jarvis", 0, false) == Called.Words("what's next")
+    assert called("I told Jarvis to stop", "Jarvis", 0, false) == Called.No
+    assert called("Jarvison called", "Jarvis", 0, false) == Called.No
+    assert called("the meeting is at five", "Jarvis", 0, false) == Called.No
+    assert called("", "Jarvis", 2, false) == Called.No
+    assert called("Ziggy, my tasks", "Ziggy", 0, false) == Called.Words("my tasks")
+}
+
+test "not you sends it away" {
+    assert called("Jarvis, not you.", "Jarvis", 0, false) == Called.Away
+    assert called("Not you!", "Jarvis", 1, false) == Called.Away && called("not you", "Jarvis", 0, false) == Called.No
+    assert called("Never mind.", "Jarvis", 2, false) == Called.Away
+    assert called("what a day", "Jarvis", 1, false) == Called.No && called("my tasks", "Jarvis", 2, false) == Called.Words("my tasks")
+    assert called("Jarvis, stop recording", "Jarvis", 0, false) == Called.Words("stop recording")
+}
+
+test "typing starts and stops" {
+    assert called("Jarvis, start typing.", "Jarvis", 0, false) == Called.Typing(true)
+    assert called("Stop typing.", "Jarvis", 0, true) == Called.Typing(false)
+    assert called("please stop typing so loud", "Jarvis", 0, true) == Called.No
+    assert called("not you", "Jarvis", 0, true) == Called.No
+}
+
+test "a name that works" {
+    assert good_name("ziggy") == "Ziggy" && good_name("Al") == "" && good_name("what") == "" && good_name("two words") == ""
+}
+
+test "what can run before the pause is over" {
+    assert is_whole(understand("my tasks")) && is_whole(understand("my usage")) && is_whole(understand("stop recording"))
+    assert !is_whole(understand("add a task, call the bank")) && !is_whole(understand("private card")) && !is_whole(Ask.Words)
+    assert mended("Ada Task, buy milk") == "add a task, buy milk" && mended("my tasks") == "my tasks"
+}
+
+priv fn both(a: str, b: str) -> str { joined(a, b, 20820) ?? "" }
+
+test "words after a pause" {
+    assert both("add a task, call the bank", "Also tomorrow at 5.") == "add a task Call the bank tomorrow at 5" || both("add a task, call the bank", "Also tomorrow at 5.") == "add a task call the bank tomorrow at 5"
+    assert both("add a task, call the bank tomorrow", "No, on Friday") == "add a task Call the bank on Friday"
+    assert both("remind me to call mum at 5 pm", "actually at 6 pm") == "remind me to call mum at 6 pm"
+    assert both("remind me to call mum at 5 pm", "tomorrow") == "remind me to Call mum at 5 pm tomorrow"
+    assert both("add a task buy milk", "and eggs") == "add a task buy milk and eggs"
+    assert both("note, the demo went well", "also Priya liked it") == "note the demo went well, Priya liked it"
+    assert both("ask Claude what is rust", "and how old is it") == "ask claude what is rust, how old is it"
+}
+
+test "other talk in the room is not added" {
+    for t in ["the weather tomorrow is nice", "did you eat", "I think so", "and", ""] { assert both("add a task, call the bank", t) == "" }
+    assert both("my tasks", "and eggs") == "" && both("add a task buy milk", "also show my tasks") == ""
+    assert also_wish("also show my tasks").len() > 0 && also_wish("my tasks") == "" && also_wish("and eggs") == ""
+}
+
+test "a sentence that is not over" {
+    assert is_hanging("add a task to call the") && is_hanging("Remind me to") && is_hanging("add a task")
+    assert !is_hanging("add a task, call the bank") && !is_hanging("my tasks")
+}
+
+test "quick words" {
+    let f = with_quick("", quick_from("Standup = open https://meet.example/a?b=c") ?? Quick { word: "", does: "" })
+    assert quick_does(f, "standup") == "open https://meet.example/a?b=c" && quick_does(f, "Standup.") == "open https://meet.example/a?b=c"
+    assert quick_does(f, "card") == "private card" && quick_does(f, "otp") == "code for "
+    assert quick_does(with_quick(f, Quick { word: "card", does: "private hdfc card" }), "card") == "private hdfc card"
+    assert quick_does(with_quick(f, Quick { word: "standup", does: "" }), "standup") == ""
+    assert quick_does(f, "the standup was long") == "" && quick_from("nothing here").is_none() && quick_from("x =  ").is_none()
+    assert with_quick("a line of mine\nold\tcopy 1\n", Quick { word: "old", does: "copy 2" }) == "a line of mine\nold\tcopy 2\n"
+    assert quick_kind("Open Slack") == ["open", "Slack"] && quick_kind("my tasks") == ["", "my tasks"]
+    assert may_open("https://a.b") && may_open("~/Notes") && !may_open("ssh://host") && !may_open("x-apple://y")
+}
+
+test "recent asks" {
+    let f = with_recent(with_recent(with_recent("", "my tasks"), "my usage"), "My tasks.")
+    assert f == "My tasks\nmy usage\n"
+    let many = ""
+    for i in 0..30 { many = with_recent(many, "ask ${i}") }
+    assert many.split("\n").len() == RECENT_MAX + 1 && many.starts_with("ask 29\n")
+}
+
+test "times in a task" {
+    assert time_in("Call mum at 5 pm") == 1020 && time_in("3pm standup") == 900 && time_in("Lunch 12:30") == 750 && time_in("Call at 9:05 am") == 545
+    assert time_in("Meet at 5") == 1020 && time_in("Meet at 9") == 540 && time_in("Buy 3 eggs") == -1 && time_in("Pay 12:75") == -1 && time_in("at 13 pm") == -1
+    assert time_in("Call the bank at five") == 1020 && time_in("Lunch at twelve pm") == 720 && time_in("Water at 6 p.m.") == 1080 && time_in("Buy five eggs") == -1
+    assert time_in("Call the bank") == -1 && time_in("Sleep at 12 am") == 0
+}
+
+test "in twenty minutes" {
+    assert with_clock("to check the oven in 20 minutes", 1000) == "check the oven at 5:00 pm"
+    assert with_clock("in half an hour to call mum", 600) == "call mum at 10:30 am" && with_clock("stretch in an hour", 1410) == "stretch at 12:30 am tomorrow"
+    assert with_clock("put it in the box", 600) == "put it in the box" && with_clock("invest in 5 stocks", 600) == "invest in 5 stocks"
+}
+
+test "a reminder rings once" {
+    let t: Vec<Task> = [Task { title: "Call mum at 5 pm", due: 20820 }, Task { title: "Pay rent", due: 20820 }]
+    assert rings_now(t, "", 20820, 1019) == -1 && rings_now(t, "", 20820, 1021) == 0 && rings_now(t, "", 20821, 1021) == -1
+    assert rings_now(t, "x\n${ring_mark(t[0])}\n", 20820, 1021) == -1 && rings_now(t, "", 20820, 1200) == -1
+}
+
+// ---- things that must not happen
+
+test "other people's talk is never joined" {
+    for t in ["Oh, I forgot, Priya is leaving her husband", "Oh, the kids are home early", "Two", "No, she never told me that", "sorry I am late", "and she never told me that", "wait for me"] {
+        assert both("add a task, call the bank", t) == "" && both("ask why is the sky blue", t) == "" && also_wish(t) == ""
+    }
+}
+
+test "part of the day" {
+    assert time_in("Medicine tonight at 9") == 1260 && time_in("Lock the door at 11:30 tonight") == 1410 && time_in("Call Ravi at 8 in the evening") == 1200
+    assert time_in("Leave in the morning at 6") == 360 && time_in("Wake up at 6 in the morning") == 360 && time_in("Call at 5") == 1020 && time_in("Call at 5:30") == 1050
+    assert time_in("Party tonight at 12") == 1439 && time_in("Sleep at midnight") == 1439 && time_in("Lunch at 12") == 720
+    assert time_in("Meet at half past 6") == 1110 && time_in("Meet at quarter to seven in the morning") == 405 && time_in("Tea at 6.30") == 1110 && time_in("Train at 06:30") == 390
+    assert time_in("Buy half a melon") == -1 && time_in("Read 3 pages in the evening") == -1 && time_in("Go at 25:00") == -1 && time_in("At 9:75") == -1
+}
+
+test "waits in words" {
+    assert with_clock("take the bread out in an hour and a half", 600) == "take the bread out at 11:30 am" && with_clock("call in 2 and a half hours", 600) == "call at 12:30 pm"
+    assert with_clock("look in 90 seconds", 600) == "look at 10:02 am" && with_clock("live in 3 houses", 600) == "live in 3 houses" && with_clock("in 0 minutes", 600) == "in 0 minutes"
+}
+
+test "a voice alone changes nothing that protects" {
+    for t in ["connect claude", "turn off updates", "turn off backup", "set up backup", "your name is Ziggy", "shortcut x = run ls", "remove shortcut x", "code for github", "restore"] { assert needs_a_key(understand(t)) }
+    for t in ["my tasks", "add a task, buy milk", "always off", "record", "back up now"] { assert !needs_a_key(understand(t)) }
+}
+
+test "only what may be opened" {
+    assert may_open("https://example.com") && may_open("~/Documents") && may_open("Safari") && may_open("/tmp/a:b")
+    assert !may_open("javascript:alert(1)") && !may_open("mailto:a@example.com") && !may_open("file:///etc/passwd") && !may_open("")
+}
+
+test "names that would wake it all day" {
+    for n in ["Friday", "march", "please", "Al", "what", "two words", "x9x9", ""] { assert good_name(n) == "" }
+    assert good_name("ziggy") == "Ziggy"
+}
+
+test "shortcuts from a backup ask again" {
+    assert asked_again("a\trun x\nb\tRun y\nc\tcopy run z\nbroken\n") == "a\tcheck x\nb\tcheck y\nc\tcopy run z\nbroken\n"
+}
+
+test "7 30 pm" {
+    assert plain_clock("Call at 7 30 pm") == "Call at 7:30 pm" && plain_clock("five thirty pm") == "5:30 pm" && plain_clock("at 7 30") == "at 7:30"
+    assert plain_clock("Buy 3 50 pound bags") == "Buy 3 50 pound bags" && plain_clock("call 5 30") == "call 5 30" && plain_clock("at 7 90 pm") == "at 7 90 pm"
+}

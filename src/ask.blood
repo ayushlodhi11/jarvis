@@ -52,6 +52,21 @@ pub enum Ask {
     Update(str)
     /// The login code for this site.
     Code(str)
+    /// Listening all the time: "on", "off", "type" to type all that is said, or "" for how it stands.
+    Always(str)
+    /// The name that wakes it.
+    WakeName(str)
+    /// A quick word of the person's own: to make one ("word = what it does"), to remove one, or the list ("").
+    MakeQuick(str)
+    DropQuick(str)
+    /// What was asked lately.
+    Recent
+    /// The settings window, and which page of it.
+    Settings(str)
+    /// A walk through what is new.
+    News
+    /// A voice recording: "start", "stop", or "list".
+    Record(str)
 }
 
 /// Longest text sent to the model in one go.
@@ -199,6 +214,10 @@ pub fn understand(heard: str) -> Ask {
             if cut.len() == 2 && typed.len() == 2 { return Ask.SetKeys(cut[0].clone(), typed[1].clone()) }
         }
     }
+    for what in ["what's new", "whats new", "what is new", "show me what's new", "new features"] { if cmd == what { return Ask.News } }
+    for what in ["settings", "setting", "open settings", "my settings", "preferences", "config", "configuration", "configure"] { if cmd == what { return Ask.Settings("") } }
+    for page in ["general", "voice", "ai", "keys", "shortcut", "nudges", "apps"] { for what in ["${page} settings", "settings for ${page}", "settings ${page}"] { if cmd == what { return Ask.Settings(if page == "shortcut" { "keys" } else { page.clone() }) } } }
+    for what in ["connect apps", "connect an app", "my apps", "connections"] { if cmd == what { return Ask.Settings("apps") } }
     for what in ["help", "help me", "show help", "what can you do", "what can i say", "what can i ask"] { if cmd == what { return Ask.Help } }
     for what in ["nudge me", "health", "my health", "health nudges", "my nudges", "nudges", "show nudges", "show my nudges", "add a nudge", "set a nudge", "new nudge"] { if cmd == what { return Ask.Health } }
     for what in ["my pet", "pets", "pet", "change pet", "change my pet", "choose pet", "choose my pet"] { if cmd == what { return Ask.Pets } }
@@ -233,6 +252,25 @@ pub fn understand(heard: str) -> Ask {
         }
         .None => ()
     }
+    for what in ["always on", "always listen", "always listening", "listen always", "keep listening", "always listening on", "turn on always listening", "turn on always on", "always on mode", "start listening"] { if cmd == what { return Ask.Always("on") } }
+    for what in ["always off", "stop listening", "always listening off", "turn off always listening", "turn off always on", "stop always listening"] { if cmd == what { return Ask.Always("off") } }
+    for what in ["always type", "always dictate", "always on dictation", "always dictation", "keep typing", "type everything i say"] { if cmd == what { return Ask.Always("type") } }
+    for what in ["listening", "always listening settings", "wake word", "your name"] { if cmd == what { return Ask.Always("") } }
+    match after(heard, ["your name is", "i'll call you", "i will call you", "change your name to", "wake word is"]) {
+        .Some(name) => if name.len() > 0 { return Ask.WakeName(name) }
+        .None => ()
+    }
+    for what in ["my shortcuts", "shortcuts", "quick words", "my quick words", "show my shortcuts", "add a shortcut", "new shortcut"] { if cmd == what { return Ask.MakeQuick("") } }
+    // From what was typed: tidying would drop the end of a link.
+    if rawlow.starts_with("shortcut ") && raw.contains("=") { return Ask.MakeQuick(raw[9..raw.len()].clone()) }
+    match after(heard, ["remove shortcut", "delete shortcut", "remove the shortcut", "delete the shortcut"]) {
+        .Some(word) => if word.len() > 0 { return Ask.DropQuick(word) }
+        .None => ()
+    }
+    for what in ["recent", "recents", "my recent", "history", "my history", "what did i ask"] { if cmd == what { return Ask.Recent } }
+    for what in ["record", "start recording", "record this", "record a voice note", "voice note", "new voice note", "take a voice note", "record a voice memo"] { if cmd == what { return Ask.Record("start") } }
+    for what in ["stop recording", "end recording", "finish recording"] { if cmd == what { return Ask.Record("stop") } }
+    for what in ["my recordings", "recordings", "show my recordings", "voice notes", "my voice notes"] { if cmd == what { return Ask.Record("list") } }
     match after(heard, ["login code for", "code for", "otp for", "the code for", "get the code for"]) {
         // A site has a short name. "Code for the login page is broken" is talk.
         .Some(site) => if site.len() > 0 && site.split(" ").len() < 4 { return Ask.Code(site) }
@@ -254,7 +292,7 @@ pub fn understand(heard: str) -> Ask {
         .Some(rest) => if !std.text.ascii_lower_str(rest).starts_with("for ") && !std.text.ascii_lower_str(rest).starts_with("from ") { return Ask.Keep("quote", rest) }
         .None => ()
     }
-    match after(heard, ["add a task", "add a new task", "add task", "new task", "add a to do", "add a to-do", "add a todo", "add to do", "add todo", "remind me"]) {
+    match after(heard, ["add a task", "add a new task", "add task", "new task", "add a to do", "add a to-do", "add a todo", "add to do", "add todo", "remind me", "set a reminder", "set my reminder", "set reminder", "add a reminder", "new reminder"]) {
         .Some(rest) => return Ask.Add(drop_to(rest))
         .None => ()
     }

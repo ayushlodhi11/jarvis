@@ -1,0 +1,58 @@
+/// The settings window and the walk through what is new. Pure: what the window shows is one text, and every change
+/// comes back as a sentence the app understands anyway, so the window can do nothing that typing cannot.
+namespace nudgeos
+
+/// id, version, name, what it is, and what "Try it" types.
+pub const NEWS: [[str; 5]; 8] = [
+    ["jarvis", "0.7", "Jarvis (beta)", "Say \"Jarvis, my tasks\" and no key is needed. Heard on this Mac only. \"Not you\" sends me away.", "listening"],
+    ["pause", "0.7", "Talk like with a person", "\"Jarvis, add a task, call the bank\", a pause, \"also tomorrow at 5\". It becomes one task.", "listening"],
+    ["quick", "0.7", "Your own shortcuts", "One word opens a page, copies a text or runs a program. Yours to make.", "my shortcuts"],
+    ["record", "0.7", "Voice notes", "\"record\", talk, \"stop recording\". You get the sound and its words.", "record"],
+    ["ring", "0.7", "Reminders that come", "\"remind me to call mum at 5 pm\" now shows a card at 5.", "add a task "],
+    ["recent", "0.7", "Recent", "What you asked lately. Enter does it again.", "recent"],
+    ["settings", "0.7", "A settings window", "Voice, AI, keys, nudges, pet, updates and backup in one place. ⌘, opens it.", "settings"],
+    ["pets", "0.6", "Pets and health nudges", "Eight pets, each with its own moves. \"water every 3 hours\" makes yours come and remind you.", "health"],
+]
+
+/// Which ones were not seen yet, newest first.
+pub fn unseen(seen: str) -> Vec<u64> {
+    let known = seen.split(",")
+    let out: Vec<u64> = Vec.new()
+    for i in 0..NEWS.len() { if !known.contains(NEWS[i][0]) { out.push(i) } }
+    out
+}
+
+pub fn with_seen(seen: str, i: u64) -> str {
+    if i >= NEWS.len() || seen.split(",").contains(NEWS[i][0]) { return seen.clone() }
+    "${seen}${if seen.len() > 0 { "," } else { "" }}${NEWS[i][0]}"
+}
+
+/// Somebody new knows nothing yet, so nothing is "new" to them: the list says all of it, without a walk.
+pub fn all_seen() -> str {
+    let out = ""
+    for i in 0..NEWS.len() { out = with_seen(out, i) }
+    out
+}
+
+// ---- the settings window
+
+pub const TABS: [[str; 2]; 6] = [["General", "gearshape"], ["Voice", "waveform"], ["AI", "sparkles"], ["Keys", "command"], ["Nudges", "heart"], ["Apps", "square.grid.2x2"]]
+
+/// Which page these words mean, or -1.
+pub fn tab_named(said: str) -> i64 {
+    let w = norm(said)
+    for i in 0..TABS.len() { if std.text.ascii_lower_str(TABS[i][0]) == w { return i.to_i64() } }
+    if w == "shortcuts" || w == "shortcut" { return 3 }
+    if w == "health" || w == "pet" || w == "pets" { return 4 }
+    if w == "connections" || w == "integrations" || w == "connect apps" { return 5 }
+    -1
+}
+
+/// One line of the window: what kind it is, its name, its value, a note, and what it does. Missing ones are empty.
+/// Kinds: head, text, switch, pick, field, button, keys. What it does is one sentence, or
+/// "On=turn on x|Off=turn off x" for the ones with choices.
+pub fn cell(tab: u64, parts: Vec<str>) -> str {
+    let out = "${tab}"
+    for i in 0..5 { out.push("\u{1f}${if i < parts.len() { parts[i].replace("\u{1f}", " ").replace("\u{1e}", " ").replace("\n", " ") } else { "" }}") }
+    "${out}\u{1e}"
+}

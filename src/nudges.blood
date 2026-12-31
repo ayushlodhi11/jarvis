@@ -80,12 +80,12 @@ priv fn kind_of(word: str) -> str {
         "move" | "stretch" | "stand" | "walk" => "move"
         "meditate" | "meditation" | "breathe" => "calm"
         "break" | "breaks" | "rest" => "break"
-        "fitness" | "run" | "exercise" | "workout" => "fitness"
+        "fitness" | "run" | "exercise" | "workout" | "challenge" | "challenges" => "fitness"
         _ => ""
     }
 }
 
-priv const FILLERS: [str; 35] = ["remind", "nudge", "nudging", "nudges", "ask", "tell", "notify", "me", "to", "for", "a", "an", "the", "at", "every", "each", "day", "daily", "and", "some", "my", "about", "take", "have", "go", "up", "in", "of", "glass", "set", "turn", "stop", "off", "reminder", "reminders"]
+priv const FILLERS: [str; 37] = ["push", "on", "remind", "nudge", "nudging", "nudges", "ask", "tell", "notify", "me", "to", "for", "a", "an", "the", "at", "every", "each", "day", "daily", "and", "some", "my", "about", "take", "have", "go", "up", "in", "of", "glass", "set", "turn", "stop", "off", "reminder", "reminders"]
 
 priv fn part_of_day(word: str) -> i64 {
     match word {

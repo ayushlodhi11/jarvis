@@ -211,6 +211,60 @@ The menu shows who gets a question: "Ask your Mac" or "Ask Claude (online)". Bef
 
 This looks for common words and patterns. It cannot catch everything, so think before you send.
 
+### Jarvis (beta): always listening
+
+Say or type "always on". From then on you need no keys.
+
+<img src="pictures/listening.png" alt="Always listening: type everything I say, stop listening, or type another name" width="560">
+
+| Say | Does |
+|---|---|
+| "Jarvis, my tasks" | anything the box can do |
+| "Jarvis" … "my tasks" | a pause after the name is fine |
+| "Jarvis, add a task, call the bank" … "also tomorrow at 5" | the same task gets the time |
+| "actually at 6" | changes it again. You have 8 seconds, and two such additions |
+| "not you" | sends it away, back to quiet listening |
+| "Jarvis, start typing" … "stop typing" | types everything you say, where your cursor is |
+| "your name is Ziggy" | another name |
+| "always off" | stops listening |
+
+Good to know:
+
+- All of it is heard on this Mac. Talk that is not for the name is turned into words, looked at and dropped. It is never saved or sent.
+- macOS shows its orange dot all the time, and my icon in the menu bar becomes an ear.
+- A voice alone never opens Private or a login code, never runs a program, never changes who gets your text, and never turns off updates or the backup. It asks, with "Don't" picked, and a click or a key decides.
+- "also …" adds. "actually …", "I mean …" and "make it …" change it, and "actually forget it" takes it back. A day or a time alone counts too, and "and eggs" goes on a list of things to buy.
+- Talk between people is left out: a sentence with "she", "he", "is" or "was" in it is never added to a task, and nothing is ever added to a question that went online. It can still guess wrong; "undo" is there.
+- After "Jarvis" alone it takes what comes in the next 10 seconds.
+- It does not listen while the Mac is locked. A recording that is already running goes on.
+- It is a beta: it can miss a word in a loud room. ⌃Space always works.
+- With Bluetooth headphones, an open microphone lowers the sound of music. Use the Mac's own microphone then.
+
+### Your own shortcuts
+
+One word that does something. Type:
+
+| Type | Then "team", "sig", "deploy" |
+|---|---|
+| `shortcut team = open https://meet.example.com/team` | opens a page, a file, a folder or an app |
+| `shortcut sig = copy Best regards, Priya` | copies the text |
+| `shortcut deploy = run ~/bin/deploy.sh` | runs it and shows what it says |
+| `shortcut morning = my day` | anything I know |
+
+<img src="pictures/quick.png" alt="My shortcuts, each with what it does" width="560">
+
+"card" (from Private) and "otp" (a login code) are there from the start. They are lines in `shortcuts.txt`, so you can edit them there too. A program gets 55 seconds. By voice it asks first; by voice alone only web pages, folders and apps open. A program that came with a backup is also asked about once.
+
+### Record a voice note
+
+"record", talk, "stop recording". You get the sound (.m4a) and its words (.txt) in the `Recordings` folder, and can copy, shorten or fix the words. Both are written while you talk, so a crash loses nothing. "my recordings" opens the folder.
+
+<img src="pictures/rec.png" alt="A saved recording with its words" width="560">
+
+### Recent
+
+"recent" lists the last 20 things you asked. Return does one again. Private things are never in it.
+
 ### Ask about a file
 
 Click the paperclip, or drop a file on the open box: text, a PDF, or a picture with writing in it. It is read on your Mac.
@@ -264,7 +318,9 @@ Good to know:
 
 **Nothing set?** Then nothing pops up. When you open the box, your pet brings up one thing: what you usually do around now, a break if you sat for long, or something for the time of day. "Done" teaches it what is usual. "Not now" keeps it quiet for two hours.
 
-**Your pet.** Say "my pet" to pick one of eight, or "call my pet Coco".
+**Your pet.** Say "my pet" to pick one of eight, or "call my pet Coco". Each moves in its own way: the cat sneaks in and spins, the dog rolls over when you click it, the fox does a backflip, the panda rolls, the penguin slides on its belly, the bunny hops, the frog leaps and the dragon flies.
+
+<img src="pictures/pets-moves.gif" alt="Each of the eight pets arrives and celebrates in its own way" width="560">
 
 <img src="pictures/pets.png" alt="Cat, dog, fox, panda, penguin, bunny, frog and dragon" width="560">
 
@@ -284,6 +340,27 @@ The first line is your plan for today. It comes from the challenge that ends fir
 "Usual" is your average on the days you moved. A plan above your usual is never more than you did in one day lately, or a quarter more than usual. The numbers are counted on your Mac, not by a model. If something hurts, rest.
 
 "My fitness" needs [GoRun and Strava](#optional-fitness-with-gorun-and-strava). NudgeOS does not read Apple Health and gives no medical advice.
+
+### Settings
+
+⌘, in the box, "Settings…" in the menu bar menu, or say "settings". Everything there can also be said.
+
+<img src="pictures/settings.png" alt="General: open at login, updates, what's new, backup" width="560">
+
+| Page | Has |
+|---|---|
+| General | open at login, updates, what's new, backup |
+| Voice | Jarvis, its name, the speech model, voice notes |
+| AI | who fixes text and answers, the local model |
+| Keys | every shortcut (click it, press the new keys) and your own words |
+| Nudges | health nudges and your pet |
+| Apps | Claude, Codex, GoRun and Strava |
+
+### What's new
+
+After an update, "See what's new" is on top of the menu. It shows one new thing at a time, with "Try it". What you have seen is marked; only the rest comes back. "Skip what's new" ends it, and "what's new" opens the list again.
+
+<img src="pictures/news.png" alt="Next, try it, back to the list, skip the rest" width="560">
 
 ### The rest
 
@@ -310,9 +387,9 @@ A copy you built yourself without `sign-local.sh` does not update itself. Run th
 
 ### Backup
 
-There is no NudgeOS server. The backup is locked on your Mac, then saved as a file in a folder you pick. Pick a folder inside Google Drive, iCloud Drive or Dropbox and it is safe even if this Mac is lost.
+There is no NudgeOS server. The backup is locked on your Mac, then saved in a `NudgeOS` folder in your own drive: Google Drive, iCloud Drive, Dropbox or OneDrive. The drive uploads it, so it is safe even if this Mac is lost.
 
-1. Say **"set up backup"** and pick the folder.
+1. Say **"set up backup"** and pick your drive. It lists the drives it finds on this Mac; Google Drive needs its own app from Google. macOS may ask once if NudgeOS can use the drive.
 2. Choose a recovery password of at least 12 characters and write it down. **Without it nobody can open the backup, not even you.**
 
 From then on it runs once a day by itself and keeps the last 14 days.
@@ -326,7 +403,7 @@ From then on it runs once a day by itself and keeps the last 14 days.
 | "restore private" | adds what is missing; never changes what is here |
 | "turn off backup" | stops it; the files stay |
 
-In the everyday backup: tasks, days, health nudges, settings, learned phrases and your accounts list. Private is never in it. After you change something in Private, say "back up private" again.
+In the everyday backup: tasks, days, health nudges, shortcuts, settings, learned phrases and your accounts list. Private is never in it. After you change something in Private, say "back up private" again.
 
 **On a new Mac:** install NudgeOS, say "restore", then "restore private", then "set up backup".
 
@@ -348,6 +425,24 @@ Do this, and you should see that. Use made-up details.
 | 5b | Type a few words, then do 5 again | your words are still there |
 | 5c | Click the microphone, talk, click it again | the same as holding ⌃Space |
 | 5d | Click your pet | it giggles |
+
+### Jarvis, settings, what's new
+
+| # | Do this | You should see |
+|---|---|---|
+| 5e | Type "always on", then say "Jarvis, what's next?" | your tasks, no keys pressed |
+| 5f | Say "Jarvis, add a task, call the bank", wait, "also tomorrow at 5" | one task, with the time |
+| 5g | Say "not you" | the box goes |
+| 5h | Talk to somebody without the name | nothing happens |
+| 5i | Say "Jarvis, start typing", talk, "stop typing" | your words where the cursor is |
+| 5j | Type `shortcut hi = copy Hello there`, then say "Jarvis, hi" | Hello there is copied |
+| 5k | Say "Jarvis, record", talk, "stop recording" | the words, and a file in Recordings |
+| 5l | Type "remind me to stretch in 2 minutes" | a card in 2 minutes |
+| 5m | Say "Jarvis, turn off updates" | it asks; Return on "Don't" changes nothing |
+| 5n | Say "Jarvis, add a task, buy milk", then talk to somebody | the task stays "Buy milk" |
+| 5o | Lock the Mac, say "Jarvis, my tasks", unlock | nothing happened |
+| 5p | Press ⌘, in the box, open Keys, click one, press ⌃⌥J | the new keys work at once |
+| 5q | Say "what's new", press Return until the end | "You have seen all of it" |
 
 ### Fix my text
 
@@ -423,7 +518,7 @@ Do this, and you should see that. Use made-up details.
 | 29b | Say "health", pick Add a nudge, Water, your pet's own words, Every hour | a second one |
 | 29c | Type "nudge me to stretch my back every 15 minutes", keep working | a card after 15 minutes (from 8 in the morning to 9 in the evening) |
 | 29d | Click "In 10 min" on it | it comes back |
-| 29e | Say "my pet", pick Dragon, type a name | a dragon with your name |
+| 29e | Say "my pet", pick Dragon, type a name | a dragon with your name, and it flies in |
 | 29f | Click the paperclip, pick a text file, press Return | what it says, in short |
 | 30 | Say "shortcut for tasks is control option J", press ⌃⌥J | your tasks |
 | 31 | Say "help", press → | all the pages |
@@ -433,7 +528,7 @@ Do this, and you should see that. Use made-up details.
 
 | # | Do this | You should see |
 |---|---|---|
-| 32 | Say "set up backup", pick a folder, choose a password | "Backed up to…", and a file `NudgeOS <date> ….nudgeosbackup` in that folder |
+| 32 | Say "set up backup", pick your drive, choose a password | "Backed up to…", and a file `NudgeOS <date> ….nudgeosbackup` in that folder |
 | 33 | Add a task, say "back up now", then "done with" that task | the task is gone |
 | 34 | Say "restore", pick the file, type the password | the task is back |
 | 35 | Do 34 with a wrong password | "Wrong password", nothing changed |
@@ -448,7 +543,13 @@ export BLOOD_TOOLCHAIN=local
 $BLOOD test
 $BLOOD check
 $BLOOD lint
+scripts/build.sh
+python3 tests/app.py
 ```
+
+`tests/app.py` drives the real app through every feature, with right and wrong input: damaged files, no internet, a missing Claude, private text, other people talking, voices that ask for too much. Each case gets an empty home folder and stand-ins for Claude, Codex and 1Password, so nothing of yours is touched. Add yours in `tests/cases.py`. `python3 tests/app.py -v jarvis` runs one group and shows what the app said.
+
+Some things need real hands, so do these on a Mac: 1, 5e to 5p, dictation into another app, Touch ID, a click on a nudge card, dragging a file, sleep and wake with Jarvis on, and an update while it runs.
 
 ---
 
@@ -463,6 +564,10 @@ All in `~/Library/Application Support/NudgeOS`:
 | `settings.txt` | your choices and shortcuts |
 | `accounts.txt` | your Claude and Codex accounts, if you made it |
 | `nudges.txt` | your health nudges |
+| `shortcuts.txt` | your own shortcuts |
+| `recent.txt` | the last 20 things you asked |
+| `rung.txt` | which reminders already came |
+| `Recordings` | your voice notes: sound and words |
 | `habits.txt` | when you pressed Done, for the last 30 days |
 | `phrases.txt` | phrases it learned from your picks |
 | `private.bin` | Private, encrypted |

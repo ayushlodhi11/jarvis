@@ -1,0 +1,21 @@
+namespace nudgeos
+
+test "what is new is shown once" {
+    assert unseen("").len() == NEWS.len() && unseen(all_seen()).len() == 0
+    let s = with_seen("", 0)
+    assert s == "jarvis" && unseen(s).len() == NEWS.len() - 1 && with_seen(s, 0) == s && with_seen(s, 99) == s
+}
+
+test "every new thing can be tried" {
+    for n in NEWS { assert n[4].ends_with(" ") || understand(n[4]) != Ask.Words }
+}
+
+test "asking for a settings page" {
+    assert understand("settings") == Ask.Settings("") && understand("open settings") == Ask.Settings("") && understand("voice settings") == Ask.Settings("voice")
+    assert understand("connect apps") == Ask.Settings("apps") && understand("what's new") == Ask.News && understand("whats new?") == Ask.News
+    assert tab_named("shortcuts") == 3 && tab_named("banana") == -1
+}
+
+test "a cell cannot break the window" {
+    assert cell(1, ["text", "a\u{1e}b", "c\nd"]) == "1\u{1f}text\u{1f}a b\u{1f}c d\u{1f}\u{1f}\u{1e}"
+}

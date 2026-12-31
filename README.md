@@ -60,13 +60,31 @@ Sample data in all pictures.
 
 <img src="docs/pictures/usage.png" alt="Sample AI usage" width="560">
 
+**Jarvis (beta). Say "Jarvis, my tasks": it listens all the time if you want, on your Mac only, and answers in about half a second**
+
+<img src="docs/pictures/listening.png" alt="Always listening for Jarvis, or a name you choose" width="560">
+
+**One window for all settings, or just say it**
+
+<img src="docs/pictures/settings.png" alt="Settings: General, Voice, AI, Keys, Nudges, Apps" width="560">
+
+**What's new, one thing at a time, only what you have not seen**
+
+<img src="docs/pictures/news.png" alt="Next, try it, back to the list, skip the rest" width="560">
+
+**Your own one-word shortcuts: open, copy or run anything**
+
+<img src="docs/pictures/quick.png" alt="My shortcuts" width="560">
+
 **Health nudges: "water every 3 hours", "meditate every morning", as many as you like**
 
 <img src="docs/pictures/nudge.png" alt="A cat with a glass of water: Done, or In 10 min" width="360">
 
 <img src="docs/pictures/health.png" alt="A list of health nudges with their times" width="560">
 
-**Eight pets. Pick one, name it**
+**Eight pets, each with its own moves. Pick one, name it**
+
+<img src="docs/pictures/pets-moves.gif" alt="Each of the eight pets arrives and celebrates in its own way" width="560">
 
 <img src="docs/pictures/pets.png" alt="Cat, dog, fox, panda, penguin, bunny, frog and dragon" width="560">
 

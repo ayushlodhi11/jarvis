@@ -1,0 +1,518 @@
+/// Always listening: what a sentence heard in the room means for us, quick words a person makes, the list of
+/// recent asks, and the time of a reminder. Pure, so every path can be tested without a microphone.
+namespace nudgeos
+
+/// `No` is talk that was not for us. It is dropped at once.
+@derive(Eq)
+pub enum Called {
+    No
+    /// Only the name: we wait for what comes next.
+    Name
+    /// "Not you": back to quiet listening.
+    Away
+    /// Type everything that is said, or stop that.
+    Typing(bool)
+    Words(str)
+}
+
+pub const WAKE: str = "Jarvis"
+
+/// Waiting: 0 nobody called, 1 an answer is on screen, so "not you" counts, 2 the name was just said.
+pub fn called(said: str, name: str, waiting: u64, typing: bool) -> Called {
+    let s = bare(said.replace("’", "'"))
+    for hello in ["hey ", "hi ", "ok ", "okay "] { if std.text.ascii_lower_str(s).starts_with(hello) { s = bare(s[hello.len()..s.len()]) } }
+    let low = std.text.ascii_lower_str(s)
+    for n in names(name) {
+        if low == n { return Called.Name }
+        if !low.starts_with(n) || !is_space_or_mark(low.byte(n.len())) { continue }
+        let rest = bare(s[n.len()..s.len()])
+        if rest.len() == 0 { return Called.Name }
+        return order(rest)
+    }
+    if typing {
+        for w in ["stop typing", "stop dictation", "stop dictating"] { if norm(s) == w { return Called.Typing(false) } }
+        return Called.No
+    }
+    if waiting == 0 { return Called.No }
+    if order(s) == Called.Away { return Called.Away }
+    if waiting == 2 && s.len() > 0 { order(s) } else { Called.No }
+}
+
+priv fn is_space_or_mark(b: u8) -> bool { b == 32 || b == 44 || b == 46 || b == 33 || b == 63 || b == 58 || b == 59 || b == 45 }
+
+priv fn order(rest: str) -> Called {
+    let w = norm(rest)
+    for no in ["not you", "not now", "no not you", "never mind", "nevermind", "stop", "stop it", "go away", "that's all", "thats all", "be quiet", "quiet", "cancel"] { if w == no { return Called.Away } }
+    for t in ["start typing", "starts typing", "started typing", "type", "type this", "start dictation", "start dictating", "dictate", "take dictation", "dictation on"] { if w == t { return Called.Typing(true) } }
+    for t in ["stop typing", "stop dictation", "stop dictating", "dictation off"] { if w == t { return Called.Typing(false) } }
+    Called.Words(rest.clone())
+}
+
+/// How speech to text may write the name.
+priv fn names(name: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(bare(name))
+    let out: Vec<str> = Vec.new()
+    if low.len() > 0 { out.push(low.clone()) }
+    if low == "jarvis" { for n in ["jarvis's", "jervis", "jarvas", "jarves", "jarvus", "jarviss"] { out.push(n.clone()) } }
+    out
+}
+
+/// One word, letters only, long enough not to be heard in every sentence. "" when it will not do.
+pub fn good_name(said: str) -> str {
+    let n = bare(said)
+    if n.len() < 4 || n.len() > 20 { return "" }
+    for i in 0..n.len() {
+        let b = n.byte(i)
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return "" }
+    }
+    for w in ["this", "that", "what", "when", "yeah", "okay", "hello", "with", "have", "then", "there", "stop", "just", "like", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "morning", "evening", "please", "thanks", "sorry", "maybe", "really"] { if std.text.ascii_lower_str(n) == w { return "" } }
+    capital(std.text.ascii_lower_str(n))
+}
+
+/// Whether a command is whole as it stands. "Add a task, call the bank" may still get "tomorrow", so that one waits
+/// for the end of the pause; "my tasks" does not.
+pub fn is_whole(ask: Ask) -> bool {
+    match ask {
+        .List | .Undo | .CopyLast | .Usage | .Fitness | .Help | .Health | .Pets | .Recent => true
+        .Day(_) | .Record(_) | .Always(_) | .NudgeSet(_) => true
+        .MakeQuick(q) => q.len() == 0
+        _ => false
+    }
+}
+
+/// How a "Jarvis, add a task" is sometimes written down.
+pub fn mended(said: str) -> str {
+    let low = std.text.ascii_lower_str(said)
+    for wrong in ["ada task", "ad a task", "at a task", "other task", "had a task"] { if low.starts_with(wrong) { return "add a task${said[wrong.len()..said.len()]}" } }
+    said.clone()
+}
+
+/// "6 p.m." is "6 pm" everywhere after this.
+priv fn dotless(said: str) -> str { said.replace("to morrow", "tomorrow").replace("To morrow", "Tomorrow").replace("p.m.", "pm").replace("a.m.", "am").replace("p.m", "pm").replace("a.m", "am").replace("P.M.", "pm").replace("A.M.", "am") }
+/// A voice writes "7 30 pm" or "five thirty pm" for 7:30 pm.
+pub fn plain_clock(said: str) -> str {
+    let w = dotless(said).split(" ")
+    let out = ""
+    let i: u64 = 0
+    while i < w.len() {
+        let one = w[i].clone()
+        let h = hour_said(one)
+        let next = if i + 1 < w.len() { std.text.ascii_lower_str(w[i + 1]) } else { "" }
+        let third = if i + 2 < w.len() { std.text.ascii_lower_str(bare(w[i + 2])) } else { "" }
+        let m = if bare(next).len() == 2 && two_digits(bare(next)) { bare(next) } else if bare(next) == "fifteen" { "15" } else if bare(next) == "thirty" { "30" } else if bare(next) == "forty-five" { "45" } else { "" }
+        let at = i > 0 && std.text.ascii_lower_str(w[i - 1]) == "at"
+        if out.len() > 0 { out.push(" ") }
+        if h >= 1 && h <= 12 && m.len() == 2 && (third == "am" || third == "pm" || (at && (third == "" || only_when(third)))) && long_number(m) < 60 && !one.ends_with(",") {
+            out.push("${h}:${m}")
+            i += 2
+        } else {
+            out.push(one)
+            i += 1
+        }
+    }
+    out
+}
+/// The shortcuts out of a backup: nobody looked at its programs yet, so each asks once.
+pub fn asked_again(file: str) -> str {
+    let out = ""
+    for line in file.split("\n") {
+        if line.trim().len() == 0 { continue }
+        let p = line.split("\t")
+        let k = if p.len() == 2 { quick_kind(p[1].trim()) } else { ["", ""] }
+        out.push(if k[0] == "run" { "${p[0]}\tcheck ${k[1]}\n" } else { "${line}\n" })
+    }
+    out
+}
+
+// ---- talk goes on after a pause, as between people
+
+/// The sentence stops in the middle: "add a task to call the". Then the rest is still coming.
+pub fn is_hanging(said: str) -> bool {
+    if is_whole(understand(said)) { return false }
+    let w = norm(said).split(" ")
+    let last = w[w.len() - 1].clone()
+    for h in ["to", "the", "a", "an", "at", "on", "by", "for", "and", "with", "my", "about", "in", "of", "from", "or", "that", "every", "add", "um", "uh"] { if last == h { return true } }
+    norm(said) == "add a task" || norm(said) == "remind me" || norm(said) == "ask" || norm(said) == "note"
+}
+
+/// What comes after "also" or "I mean": the words, and how sure it is that they are for us. "sure" opens a sentence
+/// that adds something. "weak" is said in any talk ("no", "oh", "and"), so only a day, a time or a few words count.
+priv fn after_joiner(said: str) -> [str; 2] {
+    let s = bare(said)
+    let how = ""
+    let again = true
+    while again {
+        again = false
+        let low = std.text.ascii_lower_str(s)
+        for j in ["and also", "also", "actually", "sorry i mean", "no i mean", "no i meant", "i mean", "i meant", "make it", "make that", "and then", "and", "plus", "oh", "um", "uh", "no", "sorry", "wait"] {
+            if !low.starts_with(j) || (low.len() > j.len() && !is_space_or_mark(low.byte(j.len()))) { continue }
+            s = bare(s[j.len()..s.len()])
+            let weak = j == "and" || j == "and then" || j == "plus" || j == "oh" || j == "um" || j == "uh" || j == "no" || j == "sorry" || j == "wait"
+            let mends = j.ends_with("actually") || j.ends_with("mean") || j.ends_with("meant") || j.starts_with("make")
+            if mends { how = "mend" } else if !weak { how = "sure" } else if how.len() == 0 { how = if j == "and" || j == "plus" { "and" } else { "weak" } }
+            again = s.len() > 0
+            break
+        }
+    }
+    [s, how]
+}
+
+/// These change who gets the person's words, or stop something that protects them. A voice in the room is not
+/// enough for them: a key or a click says yes.
+pub fn needs_a_key(ask: Ask) -> bool {
+    match ask {
+        .Writer(who) => who.len() > 0
+        .Answerer(_) => true
+        .Hearing(what) => what.len() > 0
+        .Update(how) => how != "now"
+        .Backup(how) => how.len() > 0 && how != "now"
+        .SetKeys(_, _) => true
+        .MakeQuick(q) => q.len() > 0
+        .DropQuick(_) => true
+        .WakeName(_) => true
+        .Code(_) => true
+        .NudgeSet(on) => !on
+        _ => false
+    }
+}
+
+/// Nothing but a day or a time: "tomorrow at 5", "on Friday", "in 20 minutes".
+priv fn only_when(said: str) -> bool {
+    let any = false
+    for p in std.text.ascii_lower_str(said).split(" ") {
+        let w = bare(p.replace("a.m.", "am").replace("p.m.", "pm"))
+        if w.len() == 0 { continue }
+        let link = false
+        for k in ["at", "on", "by", "in", "the", "next", "this", "around", "am", "pm", "minutes", "minute", "hours", "hour", "half", "an", "please", "instead"] { if w == k { link = true } }
+        if link { continue }
+        let when = w.byte(0) >= 48 && w.byte(0) <= 57
+        for k in ["today", "tonight", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "week", "month", "morning", "afternoon", "evening", "noon", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "twenty", "thirty"] { if w == k { when = true } }
+        if !when { return false }
+        any = true
+    }
+    // "Two" alone is no time.
+    any && (new_task("x ${said}", 20000).due != NO_DAY || time_in(said) >= 0 || with_clock("x ${said}", 0) != "x ${said}")
+}
+
+/// A task's words without their time: "call mum at 5 pm" is "call mum".
+priv fn without_time(title: str) -> str {
+    let w = title.split(" ")
+    let out = ""
+    let skip: u64 = 0
+    for i in 0..w.len() {
+        if skip > 0 {
+            skip -= 1
+            continue
+        }
+        let two = if i + 1 < w.len() { "${w[i]} ${w[i + 1]}" } else { w[i].clone() }
+        let half = i + 2 < w.len() && (norm(w[i + 2]) == "am" || norm(w[i + 2]) == "pm")
+        if norm(w[i]) == "at" && time_in(two) >= 0 {
+            skip = if half { 2 } else { 1 }
+            continue
+        }
+        let own = if i + 1 < w.len() && (norm(w[i + 1]) == "am" || norm(w[i + 1]) == "pm") { two } else { w[i].clone() }
+        if time_in(own) >= 0 {
+            if own.contains(" ") { skip = 1 }
+            continue
+        }
+        out.push("${if out.len() > 0 { " " } else { "" }}${w[i]}")
+    }
+    out
+}
+
+/// What was asked and what came after a pause, as one sentence. None when the new words are other talk in the room,
+/// or a wish of their own.
+priv fn has_one(said: str, words: Vec<str>) -> bool {
+    for w in norm(said).split(" ") { for x in words { if w == x { return true } } }
+    false
+}
+priv fn is_talk(said: str) -> bool {
+    has_one(said, ["i", "i'm", "you", "he", "she", "it", "it's", "we", "they", "he's", "she's", "they're", "that's", "who", "is", "are", "was", "were", "am", "did", "does", "has", "had", "said", "says", "will", "would", "yes", "yeah", "no", "not", "don't", "never", "left", "went", "came", "told"])
+}
+priv fn starts_with_one(said: str, words: Vec<str>) -> bool {
+    let first = norm(said).split(" ")[0].clone()
+    for x in words { if first == x { return true } }
+    false
+}
+priv fn is_deed(said: str) -> bool {
+    said.trim().split(" ").len() > 1 && starts_with_one(said, ["ask", "book", "bring", "buy", "call", "cancel", "check", "clean", "close", "email", "finish", "fix", "get", "give", "go", "make", "meet", "message", "move", "open", "order", "pay", "pick", "plan", "prepare", "print", "read", "renew", "reply", "return", "review", "send", "ship", "take", "tell", "test", "text", "update", "visit", "wash", "water", "write"])
+}
+priv fn is_shopping(said: str) -> bool { starts_with_one(said, ["buy", "get", "bring", "order", "pick", "pack", "add"]) }
+
+pub fn joined(before: str, said: str, today: i64) -> Option<str> {
+    let cut = after_joiner(said)
+    let rest = cut[0].clone()
+    if rest.len() == 0 { return .None }
+    // "Actually forget it" takes the first one back.
+    let makes = match understand(before) {
+        .Add(_) => true
+        .Keep(_, _) => true
+        _ => false
+    }
+    if cut[1] == "mend" && makes { for t in ["forget it", "forget that", "never mind", "nevermind", "cancel that", "cancel it", "cancel", "undo", "undo that", "no"] { if norm(rest) == t { return .Some("undo") } } }
+    let opened = cut[1] == "sure"
+    let own = understand(rest)
+    if own != Ask.Words { return .None }
+    match understand(before) {
+        .Add(body) => {
+            let lead = if norm(before).contains("remind") { "remind me to" } else { "add a task" }
+            if only_when(rest) {
+                let base = if new_task("x ${rest}", today).due != NO_DAY { new_task(body, today).title } else { body }
+                if time_in(rest) >= 0 || with_clock("x ${rest}", 0) != "x ${rest}" { base = without_time(base) }
+                return .Some("${lead} ${base} ${rest}")
+            }
+            // Talk between people has a she, a he or an is in it. A thing to do has not.
+            if is_talk(rest) { return .None }
+            // "Actually call the school" is another thing to do, in place of the first.
+            if cut[1] == "mend" { return if is_deed(rest) { .Some("${lead} ${rest}") } else { .None } }
+            // "And eggs" goes on, but only on a list of things to get.
+            let goes_on = opened || (cut[1] == "and" && !rest.contains(" ") && is_shopping(body))
+            if goes_on { .Some("${lead} ${body} and ${rest}") } else { .None }
+        }
+        .Keep(kind, body) => if opened { .Some("${kind} ${body}, ${rest}") } else { .None }
+        .Question(who, q) => if opened || (cut[1] == "mend" && is_question(rest)) || (cut[1] == "and" && is_question(rest)) { .Some("ask ${if who.len() > 0 && who != "mac" { "${who} " } else { "" }}${q}, ${rest}") } else { .None }
+        _ => .None
+    }
+}
+
+/// "Also show my tasks": a wish of its own that needs no name right after another one.
+pub fn also_wish(said: str) -> str {
+    let cut = after_joiner(said)
+    if cut[1] != "sure" && cut[1] != "mend" { return "" }
+    let own = understand(cut[0])
+    let adds = match own {
+        .Add(t) => t.len() > 0
+        _ => is_whole(own)
+    }
+    if adds { cut[0].clone() } else { "" }
+}
+
+// ---- quick words
+
+/// "standup" does "open https://...". One a line: word, tab, what it does.
+@derive(Eq)
+pub struct Quick { word: str, does: str }
+
+/// There from the start. A person's own one with the same word wins.
+priv const READY: [[str; 2]; 2] = [["card", "private card"], ["otp", "code for "]]
+
+/// A line that is not one of ours is skipped here and kept in the file.
+pub fn read_quick(file: str) -> Vec<Quick> {
+    let out: Vec<Quick> = Vec.new()
+    for line in file.split("\n") {
+        let p = line.split("\t")
+        if p.len() == 2 && p[0].trim().len() > 0 && p[1].trim().len() > 0 { out.push(Quick { word: p[0].trim().clone(), does: p[1].trim().clone() }) }
+    }
+    out
+}
+
+/// "standup = open https://..." The first "=" splits, so a link may hold more of them.
+pub fn quick_from(typed: str) -> Option<Quick> {
+    let cut = typed.split("=")
+    if cut.len() < 2 { return .None }
+    let word = std.text.ascii_lower_str(bare(cut[0]))
+    let tail = typed[(cut[0].len() + 1)..typed.len()].clone()
+    let line = tail.replace("\t", " ").replace("\n", " ")
+    let does: str = line.trim()
+    if word.len() == 0 || word.len() > 40 || does.len() == 0 || does.len() > 1000 { return .None }
+    .Some(Quick { word: word, does: does.clone() })
+}
+
+/// The file with this one in it, in place of an older one with the same word. An empty `does` takes it out.
+pub fn with_quick(file: str, q: Quick) -> str {
+    let out = ""
+    for line in file.split("\n") {
+        if line.trim().len() == 0 || std.text.ascii_lower_str(line.split("\t")[0].trim()) == q.word { continue }
+        out.push("${line}\n")
+    }
+    if q.does.len() > 0 { out.push("${q.word}\t${q.does}\n") }
+    out
+}
+
+/// What the whole sentence does, when it is a quick word.
+pub fn quick_does(file: str, said: str) -> str {
+    let w = norm(said)
+    if w.len() == 0 { return "" }
+    for q in read_quick(file) { if norm(q.word) == w { return q.does.clone() } }
+    for r in READY { if r[0] == w { return r[1].clone() } }
+    ""
+}
+
+/// What a quick word does, in words for the menu.
+pub fn quick_hint(does: str) -> str {
+    if does == "code for " { return "login code" }
+    does.clone()
+}
+
+/// The start of the words, and the rest: "open", "copy" and "run" are done by the Mac, "" is asked of the app.
+pub fn quick_kind(does: str) -> [str; 2] {
+    let low = std.text.ascii_lower_str(does)
+    for k in ["open", "copy", "run", "check"] { if low.starts_with("${k} ") { return [k.clone(), does[(k.len() + 1)..does.len()].trim().clone()] } }
+    ["", does.clone()]
+}
+
+/// Only these may be opened: a web page, a file or folder, or an app by its name. Never another kind of link.
+pub fn may_open(what: str) -> bool {
+    let low = std.text.ascii_lower_str(what)
+    if low.starts_with("https://") || low.starts_with("http://") { return true }
+    // "javascript:..." and "mailto:..." are no files. A path may have a colon in it.
+    if low.contains("://") || (low.contains(":") && !low.starts_with("/") && !low.starts_with("~")) { return false }
+    what.len() > 0
+}
+
+// ---- recent
+
+pub const RECENT_MAX: u64 = 20
+
+/// Newest first, each one once.
+pub fn with_recent(file: str, said: str) -> str {
+    let s = bare(said.replace("\n", " ").replace("\t", " "))
+    if s.len() == 0 || s.len() > 160 { return file.clone() }
+    let out = "${s}\n"
+    let n: u64 = 1
+    for line in file.split("\n") {
+        if line.trim().len() == 0 || norm(line) == norm(s) || n >= RECENT_MAX { continue }
+        out.push("${line}\n")
+        n += 1
+    }
+    out
+}
+
+// ---- reminders with a time
+
+priv const HOURS: [str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+
+/// The minute of the day in a task's words, or -1: "call mum at 5 pm", "3pm", "17:30", "tonight at 9", "half past 6".
+pub fn time_in(title: str) -> i64 {
+    let w: Vec<str> = Vec.new()
+    for p in std.text.ascii_lower_str(plain_clock(title)).split(" ") { if bare(p).len() > 0 { w.push(bare(p)) } }
+    // Which half of the day the words name.
+    let part = ""
+    for x in w {
+        if x == "morning" { part = "am" }
+        if x == "afternoon" || x == "evening" { part = "pm" }
+        if x == "tonight" || x == "night" { part = "night" }
+    }
+    for i in 0..w.len() {
+        let next = if i + 1 < w.len() { w[i + 1].clone() } else { "" }
+        let third = if i + 2 < w.len() { w[i + 2].clone() } else { "" }
+        if w[i] == "noon" { return 720 }
+        if w[i] == "midnight" { return 1439 }
+        if (w[i] == "half" || w[i] == "quarter") && (next == "past" || next == "to") {
+            let h = hour_said(third)
+            if h < 1 || h > 12 { continue }
+            let after = if i + 3 < w.len() { w[i + 3].clone() } else { "" }
+            let m: i64 = if w[i] == "half" { 30 } else if next == "past" { 15 } else { 45 }
+            if next == "to" { h = if h == 1 { 12 } else { h - 1 } }
+            return hour_of_day(h, if after == "am" || after == "pm" { after } else { "" }, part) * 60 + m
+        }
+        let t = w[i].clone()
+        let at = i > 0 && w[i - 1] == "at"
+        let named = next == "tonight" || (next == "in" && third == "the") || (next == "at" && third == "night")
+        // Voices write "at five" and "five pm" as words.
+        for k in 0..12 { if t == HOURS[k] && (next == "am" || next == "pm" || at || named) { t = "${k + 1}" } }
+        let half = if t.ends_with("am") || t.ends_with("pm") { t[(t.len() - 2)..t.len()].clone() } else if next == "am" || next == "pm" { next } else { "" }
+        if t.len() > 2 && (t.ends_with("am") || t.ends_with("pm")) { t = t[0..(t.len() - 2)].clone() }
+        if at { t = t.replace(".", ":") }
+        let p = t.split(":")
+        if p.len() > 2 || !two_digits(p[0]) || (p.len() == 2 && (p[1].len() != 2 || !two_digits(p[1]))) { continue }
+        // "3 eggs" is no time: it needs am, pm, a colon, "at" before it, or "in the evening" after it.
+        if half.len() == 0 && p.len() == 1 && !at && !(named && part.len() > 0) { continue }
+        let h = long_number(p[0])
+        let m = if p.len() == 2 { long_number(p[1]) } else { 0 }
+        if h > 23 || m > 59 || (half.len() > 0 && (h == 0 || h > 12)) { continue }
+        // "Tonight at 12" is the end of this day.
+        if half.len() == 0 && part == "night" && h == 12 && m == 0 { return 1439 }
+        if h == 0 || h > 12 || p[0].starts_with("0") { return h * 60 + m }
+        return hour_of_day(h, half, part) * 60 + m
+    }
+    -1
+}
+
+priv fn hour_said(s: str) -> i64 {
+    for k in 0..12 { if s == HOURS[k] { return k.to_i64() + 1 } }
+    if two_digits(s) { long_number(s) } else { 0 }
+}
+
+/// 1 to 12 as said, to 0 to 23. "At 5" with nothing else is the afternoon for most people.
+priv fn hour_of_day(h: i64, half: str, part: str) -> i64 {
+    let pm = if half.len() > 0 { half == "pm" } else if part == "am" { false } else if part == "pm" { true } else if part == "night" { h >= 5 && h < 12 } else { h <= 7 || h == 12 }
+    if h == 12 { if pm { 12 } else { 0 } } else if pm { h + 12 } else { h }
+}
+
+priv fn two_digits(s: str) -> bool {
+    if s.len() == 0 || s.len() > 2 { return false }
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }
+    true
+}
+
+pub fn clock_words(minute: i64) -> str {
+    let h = minute / 60 % 24
+    let m = minute % 60
+    "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "am" } else { "pm" }}"
+}
+
+/// "check the oven in 20 minutes" becomes "check the oven at 5:20 pm", so the list shows when.
+pub fn with_clock(words: str, now: i64) -> str {
+    let w: Vec<str> = Vec.new()
+    for p in words.split(" ") { if p.len() > 0 { w.push(p.clone()) } }
+    for i in 0..w.len() {
+        if std.text.ascii_lower_str(w[i]) != "in" || i + 2 >= w.len() { continue }
+        let n = std.text.ascii_lower_str(bare(w[i + 1]))
+        let unit = std.text.ascii_lower_str(bare(w[i + 2]))
+        let used: u64 = 3
+        let many: i64 = if n == "a" || n == "an" || n == "one" { 1 } else if n == "half" { 30 } else if said_number(n) > 0 { said_number(n).to_i64() } else if n.len() <= 3 && all_digits(n) { long_number(n) } else { 0 }
+        if n == "half" {
+            if i + 3 >= w.len() || !std.text.ascii_lower_str(bare(w[i + 3])).starts_with("hour") { continue }
+            unit = "minutes"
+            used = 4
+        }
+        // "An hour and a half", "2 and a half hours".
+        let more: i64 = 0
+        if i + used + 2 < w.len() + 0 && unit.starts_with("hour") && norm(w[i + 3]) == "and" && norm(w[i + 4]) == "a" && norm(w[i + 5]) == "half" {
+            more = 30
+            used = 6
+        }
+        if unit == "and" && i + 5 < w.len() && norm(w[i + 3]) == "a" && norm(w[i + 4]) == "half" && norm(w[i + 5]).starts_with("hour") {
+            more = 30
+            used = 6
+            unit = "hours"
+        }
+        if unit == "second" || unit == "seconds" {
+            many = (many + 59) / 60
+            unit = "minutes"
+        }
+        let each = if unit == "minute" || unit == "minutes" || unit == "min" || unit == "mins" { 1 } else if unit == "hour" || unit == "hours" { 60 } else { 0 }
+        let wait = if each == 0 { 0 } else { many * each + more }
+        if wait <= 0 || wait > 1439 { continue }
+        let out = ""
+        for k in 0..w.len() {
+            if k >= i && k < i + used { continue }
+            out.push("${if out.len() > 0 { " " } else { "" }}${w[k]}")
+        }
+        out = bare(out)
+        if std.text.ascii_lower_str(out).starts_with("to ") { out = out[3..out.len()].clone() }
+        return "${out} at ${clock_words((now + wait) % 1440)}${if now + wait >= 1440 { " tomorrow" } else { "" }}"
+    }
+    words.clone()
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }
+    s.len() > 0
+}
+
+/// The mark in the list of what already rang.
+pub fn ring_mark(t: Task) -> str { "${iso_day(t.due)} ${t.title}" }
+
+/// The task whose time has come, at most an hour late, and that did not ring yet. -1 when there is none.
+pub fn rings_now(tasks: Vec<Task>, rung: str, today: i64, minute: i64) -> i64 {
+    let done = rung.split("\n")
+    for i in 0..tasks.len() {
+        if tasks[i].done || tasks[i].due != today { continue }
+        let at = time_in(tasks[i].title)
+        if at < 0 || minute < at || minute > at + 60 || done.contains(ring_mark(tasks[i])) { continue }
+        return i.to_i64()
+    }
+    -1
+}
