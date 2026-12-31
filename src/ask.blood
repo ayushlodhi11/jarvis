@@ -40,6 +40,7 @@ pub enum Ask {
     PetName(str)
     /// "set", "now", "off", "restore" or "" for how it stands.
     Backup(str)
+    Sync(str)
     /// Who fixes text and answers: "mac" (gets the local model), "claude", "codex", or "" to choose.
     Writer(str)
     /// The model that hears: "get", "add" an own file, or "" to choose.
@@ -177,6 +178,11 @@ pub fn understand(heard: str) -> Ask {
     for what in ["get speech model", "get the speech model", "download speech model", "install speech model"] { if cmd == what { return Ask.Hearing("get") } }
     for what in ["add speech model", "add my own speech model", "use my own speech model"] { if cmd == what { return Ask.Hearing("add") } }
     for who in ["claude", "codex"] { if cmd == "connect ${who}" || cmd == "fix with ${who}" { return Ask.Writer(who.clone()) } }
+    for what in ["sync", "my sync", "sync status", "show sync", "syncing"] { if cmd == what { return Ask.Sync("") } }
+    for what in ["set up sync", "setup sync", "turn on sync", "sync on", "sync my macs", "sync my mac", "sync macs", "sync with my other mac", "change sync folder"] { if cmd == what { return Ask.Sync("set") } }
+    for what in ["new sync password", "change sync password", "forgot sync password", "reset sync password", "i forgot my sync password"] { if cmd == what { return Ask.Sync("new") } }
+    for what in ["sync now", "sync again"] { if cmd == what { return Ask.Sync("now") } }
+    for what in ["turn off sync", "stop sync", "stop syncing", "sync off", "turn off the sync"] { if cmd == what { return Ask.Sync("off") } }
     for what in ["backup", "my backup", "backup status", "show backup"] { if cmd == what { return Ask.Backup("") } }
     for what in ["set up backup", "set up my backup", "setup backup", "change backup folder", "turn on backup"] { if cmd == what { return Ask.Backup("set") } }
     for what in ["back up now", "backup now", "back up", "back up my things"] { if cmd == what { return Ask.Backup("now") } }

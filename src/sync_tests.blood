@@ -1,0 +1,133 @@
+namespace nudgeos
+
+/// Two Macs that pass their ledgers on, as the drive does.
+priv fn passed_on(mine: str, theirs: str, my_text: str, file: str) -> str {
+    as_ledger(joined_ledger(read_ledger(mine) ?? Vec.new(), read_ledger(theirs) ?? Vec.new()), file, my_text, 7)
+}
+priv fn seen(before: str, file: str, text: str, now: i64) -> str { ledger_text(looked_at(read_ledger(before) ?? Vec.new(), file, text, now), now) }
+
+test "every synced file is watched" {
+    let names = SYNCED_NAMES.split("\n")
+    assert names.len() == SYNCED.len()
+    for i in 0..SYNCED.len() { assert names[i] == SYNCED[i] }
+}
+
+test "two Macs get each other's tasks" {
+    let a = seen("", "tasks.txt", "open\t-\tMilk\n", 100)
+    let b = seen("", "tasks.txt", "open\t-\tBread\n", 200)
+    assert passed_on(a, b, "open\t-\tMilk\n", "tasks.txt") == "open\t-\tMilk\nopen\t-\tBread\n"
+    assert passed_on(b, a, "open\t-\tBread\n", "tasks.txt") == "open\t-\tBread\nopen\t-\tMilk\n"
+}
+
+test "what is done or gone stays gone" {
+    let a = seen("", "tasks.txt", "open\t-\tMilk\n", 100)
+    let b = ledger_text(joined_ledger(Vec.new(), read_ledger(a) ?? Vec.new()), 150)
+    let done = seen(b, "tasks.txt", "done\t-\tMilk\n", 200)
+    // The first Mac still has the old line, and an old copy of its ledger comes back late. Neither brings it back.
+    assert passed_on(a, done, "open\t-\tMilk\n", "tasks.txt") == "done\t-\tMilk\n"
+    assert passed_on(done, a, "done\t-\tMilk\n", "tasks.txt") == "done\t-\tMilk\n"
+}
+
+test "all orders end the same" {
+    let a = seen(seen("", "tasks.txt", "x\ny\n", 100), "tasks.txt", "x\n", 300)
+    let b = seen(seen("", "tasks.txt", "x\ny\nz\n", 200), "tasks.txt", "y\nz\n", 250)
+    let one = joined_ledger(read_ledger(a) ?? Vec.new(), read_ledger(b) ?? Vec.new())
+    let two = joined_ledger(read_ledger(b) ?? Vec.new(), read_ledger(a) ?? Vec.new())
+    assert as_ledger(one, "tasks.txt", "", 7) == "z\n" && as_ledger(two, "tasks.txt", "", 7) == "z\n"
+    let again = joined_ledger(one, two)
+    assert ledger_text(again, 400) == ledger_text(joined_ledger(again, two), 400)
+}
+
+test "the newest setting wins, and this Mac's own stay" {
+    let a = seen("", "settings.txt", "pet\tFox\nbackup\t/a\nalways\ton\nwriter\tclaude\n", 100)
+    let b = seen("", "settings.txt", "pet\tCat\nbackup\t/b\nkey tasks\t3 J\n", 200)
+    assert passed_on(a, b, "pet\tFox\nbackup\t/a\nalways\ton\n", "settings.txt") == "pet\tCat\nbackup\t/a\nalways\ton\nkey tasks\t3 J\n"
+    assert !a.contains("backup") && !a.contains("always") && !a.contains("claude")
+}
+
+test "a program from another Mac asks first" {
+    let a = seen("", "shortcuts.txt", "go\trun ls\nsig\tcopy Hi\n", 100)
+    assert passed_on("", a, "", "shortcuts.txt") == "go\tcheck ls\nsig\tcopy Hi\n"
+    // Waiting for its question here does not change it there, and the other way round.
+    let b = seen(ledger_text(joined_ledger(Vec.new(), read_ledger(a) ?? Vec.new()), 150), "shortcuts.txt", "go\tcheck ls\nsig\tcopy Hi\n", 200)
+    assert passed_on(a, b, "go\trun ls\nsig\tcopy Hi\n", "shortcuts.txt") == "go\trun ls\nsig\tcopy Hi\n"
+}
+
+test "damaged and strange ledgers bring nothing" {
+    assert read_ledger("").is_none() && read_ledger("hello").is_none()
+    let c = "\u{1f}"
+    let odd = "NudgeOS sync 1\n1${c}1${c}accounts.txt${c}x${c}\n2${c}1${c}settings.txt${c}writer${c}claude\n-5${c}1${c}tasks.txt${c}a${c}\nabc${c}1${c}tasks.txt${c}b${c}\n5${c}1${c}tasks.txt${c}cut off"
+    assert (read_ledger(odd) ?? [Item { at: 1, alive: true, file: "", key: "", value: "" }]).len() == 0
+}
+
+test "nothing changed is the same file" {
+    let text = "open\t-\tMilk\nopen\t-\tMilk\ndone\t-\tBread\n"
+    let a = seen("", "tasks.txt", text, 100)
+    assert passed_on(a, a, text, "tasks.txt") == text && seen(a, "tasks.txt", text, 900) == a
+}
+
+test "a clock that is behind still counts" {
+    let a = seen("", "tasks.txt", "x\n", 5000)
+    let b = seen(ledger_text(joined_ledger(Vec.new(), read_ledger(a) ?? Vec.new()), 10), "tasks.txt", "", 10)
+    assert passed_on(a, b, "x\n", "tasks.txt") == ""
+}
+
+test "old gone lines are forgotten" {
+    let a = seen(seen("", "tasks.txt", "x\n", 100), "tasks.txt", "", 200)
+    assert ledger_text(read_ledger(a) ?? Vec.new(), 200 + GONE_MS + 1) == "NudgeOS sync 1\n"
+}
+
+test "a nudge keeps its own last time on each Mac" {
+    let a = seen("", "nudges.txt", "water\tevery 180\ton\t500\tDrink\n", 100)
+    let b = seen(ledger_text(joined_ledger(Vec.new(), read_ledger(a) ?? Vec.new()), 150), "nudges.txt", "water\tevery 180\toff\t900\tDrink\n", 200)
+    assert passed_on("", a, "", "nudges.txt") == "water\tevery 180\ton\t7\tDrink\n"
+    assert passed_on(a, b, "water\tevery 180\ton\t500\tDrink\n", "nudges.txt") == "water\tevery 180\toff\t500\tDrink\n"
+    assert seen(a, "nudges.txt", "water\tevery 180\ton\t990\tDrink\n", 300) == a
+}
+
+test "the first look adds and never replaces" {
+    let a = seen("", "shortcuts.txt", "sig\tcopy New\n", 900)
+    let b = seen("", "shortcuts.txt", "sig\tcopy Old\nhi\tcopy Hi\n", OLDEST)
+    assert passed_on(a, b, "sig\tcopy New\n", "shortcuts.txt") == "sig\tcopy New\nhi\tcopy Hi\n"
+    assert passed_on(b, a, "sig\tcopy Old\nhi\tcopy Hi\n", "shortcuts.txt") == "sig\tcopy New\nhi\tcopy Hi\n"
+}
+
+test "a file that lost most of its lines is noticed" {
+    let all = looked_at(Vec.new(), "tasks.txt", "a\nb\nc\nd\ne\nf\n", 5)
+    assert has_shrunk(all, "tasks.txt", "") && has_shrunk(all, "tasks.txt", "a\n") && has_shrunk(all, "tasks.txt", "a\nb\n")
+    // One at a time is a person, and so is a list that is changed but as long as before.
+    assert !has_shrunk(all, "tasks.txt", "a\nb\nc\nd\ne\n") && !has_shrunk(all, "tasks.txt", "1\n2\n3\n4\n5\n6\n") && !has_shrunk(all, "days.txt", "")
+    assert has_shrunk(looked_at(Vec.new(), "days.txt", "a\n", 5), "days.txt", "") && !has_shrunk(looked_at(Vec.new(), "habits.txt", "a\n", 5), "habits.txt", "")
+}
+
+test "medicine at 9 and at 21 stay two" {
+    let two = "medicine\tat 540\ton\t5\tTake it\nmedicine\tat 1260\ton\t5\tTake it\n"
+    let a = seen("", "nudges.txt", two, 100)
+    assert passed_on("", a, "", "nudges.txt") == "medicine\tat 540\ton\t7\tTake it\nmedicine\tat 1260\ton\t7\tTake it\n"
+    let b = seen(a, "nudges.txt", "medicine\tat 540\toff\t5\tTake it\nmedicine\tat 1260\ton\t5\tTake it\n", 200)
+    assert passed_on(a, b, two, "nudges.txt") == "medicine\tat 540\toff\t5\tTake it\nmedicine\tat 1260\ton\t5\tTake it\n"
+}
+
+test "the first Mac wins only where nobody knows the time" {
+    let a = as_new(read_ledger(seen(seen("", "shortcuts.txt", "a\tone\n", OLDEST), "shortcuts.txt", "a\tone\nb\ttwo\n", 50)) ?? Vec.new(), 90)
+    assert a[0].at == 90 && a[1].at == 50
+}
+
+test "going back opens a task again, and only once" {
+    let was = seen("", "tasks.txt", "done\t-\tMilk\ndone\t-\tOld\n", 100)
+    let back = from_backup([["tasks.txt", "open\t-\tMilk\n"]], read_ledger(was) ?? Vec.new(), 200)
+    let both = joined_ledger(read_ledger(was) ?? Vec.new(), back)
+    assert as_ledger(both, "tasks.txt", "", 7) == "done\t-\tOld\nopen\t-\tMilk\n"
+}
+
+test "a backup only adds" {
+    assert added_back("tasks.txt", "done\t-\tMilk\n", "open\t-\tMilk\nopen\t-\tEggs\n") == "done\t-\tMilk\nopen\t-\tEggs\n"
+    assert added_back("settings.txt", "pet\tFox\n", "pet\tCat\nnudge\toff\n") == "pet\tFox\nnudge\toff\n"
+    assert added_back("days.txt", "", "2026-12-01\tnote\tHi\n") == "2026-12-01\tnote\tHi\n"
+}
+
+test "a day has one line for each challenge" {
+    let a = seen("", "days.txt", "2026-12-31\tfitness\tRun 100: 60 km\n2026-12-31\tnote\tHi: there\n2026-12-31\tspark\tToday: 5 km\n", 100)
+    let b = seen("", "days.txt", "2026-12-31\tfitness\tRun 100: 62 km\n2026-12-31\tspark\tToday: 3 km\n", 200)
+    assert passed_on(a, b, "2026-12-31\tfitness\tRun 100: 60 km\n2026-12-31\tnote\tHi: there\n2026-12-31\tspark\tToday: 5 km\n", "days.txt") == "2026-12-31\tfitness\tRun 100: 62 km\n2026-12-31\tnote\tHi: there\n2026-12-31\tspark\tToday: 3 km\n"
+}

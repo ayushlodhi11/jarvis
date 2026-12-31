@@ -5,6 +5,7 @@
 #import <Carbon/Carbon.h>
 #import <CommonCrypto/CommonCrypto.h>
 #import <LocalAuthentication/LocalAuthentication.h>
+#import <Network/Network.h>
 #import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
@@ -20,7 +21,7 @@
 #include <sys/un.h>
 #include "transcribe.h"
 
-enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER, EV_HEARD, EV_TAPED, EV_EARLY, EV_SET, EV_SETTINGS };
+enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER, EV_HEARD, EV_TAPED, EV_EARLY, EV_SET, EV_SETTINGS, EV_LIVE };
 #define RATE 16000
 #define MAX_SAMPLES (RATE * 181)
 #define MIN_SAMPLES (RATE / 5)
@@ -115,6 +116,21 @@ uint64_t nos_is_calm(const uint8_t *what, size_t n);
 uint64_t nos_locked(void);
 uint64_t nos_clouds(uint8_t *out, size_t cap);
 uint64_t nos_make_folder(const uint8_t *path, size_t n);
+int64_t nos_clock_ms(void);
+uint64_t nos_sync_join(const uint8_t *folder, size_t n, uint64_t anew);
+uint64_t nos_sync_age(void);
+void nos_sync(const uint8_t *folder, size_t fn, const uint8_t *text, size_t n);
+uint64_t nos_sync_state(uint64_t *macs, uint64_t *shut);
+uint64_t nos_sync_take(uint8_t *out, size_t cap, uint64_t *size);
+void nos_sync_forget(const uint8_t *folder, size_t n);
+void nos_sync_fresh(void);
+void nos_live(uint64_t on);
+void nos_live_send(const uint8_t *text, size_t n);
+uint64_t nos_live_macs(void);
+uint64_t nos_came(void);
+uint64_t nos_wrote(const uint8_t *path, size_t pn, const uint8_t *text, size_t n);
+int64_t nos_changed_ms(const uint8_t *path, size_t n);
+uint64_t nos_stamp(const uint8_t *folder, size_t fn, const uint8_t *names, size_t n);
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static float pcm[MAX_SAMPLES];
@@ -2240,6 +2256,14 @@ uint64_t nos_read_file(const uint8_t *path, size_t pn, uint8_t *out, size_t cap,
     return 0;
 }
 
+static NSMutableDictionary<NSString *, NSData *> *own_writes; // what this app wrote last, by file
+
+static NSData *digest(const uint8_t *p, size_t n) {
+    uint8_t h[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(p, (CC_LONG)n, h);
+    return [NSData dataWithBytes:h length:sizeof h];
+}
+
 uint64_t nos_write_file(const uint8_t *path, size_t pn, const uint8_t *text, size_t tn) {
     NSString *p = str(path, pn);
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -2253,7 +2277,26 @@ uint64_t nos_write_file(const uint8_t *path, size_t pn, const uint8_t *text, siz
     ok = close(fd) == 0 && ok;
     ok = ok && rename(beside.fileSystemRepresentation, p.fileSystemRepresentation) == 0;
     if (!ok) unlink(beside.fileSystemRepresentation);
+    pthread_mutex_lock(&lock);
+    own_writes = own_writes ?: [NSMutableDictionary dictionary];
+    if (ok) own_writes[p] = digest(text, tn);
+    pthread_mutex_unlock(&lock);
     return ok ? 0 : 1;
+}
+
+uint64_t nos_wrote(const uint8_t *path, size_t pn, const uint8_t *text, size_t n) {
+    NSString *p = str(path, pn);
+    pthread_mutex_lock(&lock);
+    bool same = [own_writes[p] isEqual:digest(text, n)];
+    pthread_mutex_unlock(&lock);
+    return same;
+}
+
+int64_t nos_changed_ms(const uint8_t *path, size_t n) {
+    struct stat st;
+    if (stat(str(path, n).fileSystemRepresentation, &st) != 0) return 1;
+    int64_t t = (int64_t)st.st_mtimespec.tv_sec * 1000 + st.st_mtimespec.tv_nsec / 1000000;
+    return MAX(t, 1);
 }
 
 // Minutes since 1 January 1970 on this Mac's clock.
@@ -2790,9 +2833,11 @@ uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap) {
     return give(p.URL.path, out, cap);
 }
 
-// kind 0 opens a backup; 1 makes the everyday password and stores its keys; 2 makes one for Private.
+// kind 0 opens a backup; 1 makes the everyday password and stores its keys; 2 makes one for Private; 3 opens the
+// sync of another Mac; 4 makes one for sync, with its keys only in memory.
 // 0 done, 1 cancelled, 2 could not.
 uint64_t nos_backup_password(uint64_t kind) {
+    bool makes = kind && kind != 3;
     word_forget();
     NSString *word = nil;
     if (!NSApp.mainMenu && !test_board) {
@@ -2805,34 +2850,64 @@ uint64_t nos_backup_password(uint64_t kind) {
         NSApp.mainMenu = bar;
     }
     if (test_board) word = NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_PASSWORD"] ?: @"";
-    NSString *more = kind ? @"At least 12 characters. Write it down somewhere safe: without it nobody can open the backup, not even you." : @"The recovery password you chose for this backup.";
+    NSString *more = kind == 4 ? @"At least 12 characters. You type the same one on each of your Macs. If another Mac already syncs here, press Cancel and wait until the drive has loaded its file." : kind == 3 ? @"The one you chose on your other Mac. If you used its backup password, type that." : makes ? @"At least 12 characters. Write it down somewhere safe: without it nobody can open the backup, not even you." : @"The recovery password you chose for this backup.";
     while (!word) {
         NSAlert *a = [NSAlert new];
-        a.messageText = kind == 1 ? @"Choose a recovery password" : kind == 2 ? @"Choose a recovery password for Private" : @"Recovery password";
+        a.messageText = kind == 1 ? @"Choose a recovery password" : kind == 2 ? @"Choose a recovery password for Private" : kind == 4 ? @"Choose a sync password" : kind == 3 ? @"Sync password" : @"Recovery password";
         a.informativeText = more;
-        [a addButtonWithTitle:kind ? @"Back up" : @"Restore"];
+        [a addButtonWithTitle:kind >= 3 ? @"Sync" : kind ? @"Back up" : @"Restore"];
         [a addButtonWithTitle:@"Cancel"];
-        NSSecureTextField *one = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, kind ? 32 : 0, 260, 24)];
+        NSSecureTextField *one = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, makes ? 32 : 0, 260, 24)];
         NSSecureTextField *two = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
         one.placeholderString = @"Password";
         two.placeholderString = @"Again";
-        NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 260, kind ? 56 : 24)];
+        NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 260, makes ? 56 : 24)];
         [v addSubview:one];
-        if (kind) { [v addSubview:two]; one.nextKeyView = two; }
+        if (makes) { [v addSubview:two]; one.nextKeyView = two; }
         a.accessoryView = v;
         a.window.initialFirstResponder = one;
         [NSApp activateIgnoringOtherApps:YES];
         if ([a runModal] != NSAlertFirstButtonReturn) return 1;
-        if (kind && one.stringValue.length < 12) { more = @"That is too short. Use at least 12 characters, such as four words in a row."; continue; }
-        if (kind && ![one.stringValue isEqualToString:two.stringValue]) { more = @"The two did not match. Type it twice."; continue; }
+        if (makes && one.stringValue.length < 12) { more = @"That is too short. Use at least 12 characters, such as four words in a row."; continue; }
+        if (makes && ![one.stringValue isEqualToString:two.stringValue]) { more = @"The two did not match. Type it twice."; continue; }
         word = one.stringValue;
     }
     if (!word.length) return 1;
     bword = [[word dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
-    if (!kind) return 0;
+    if (!makes) return 0;
     if (SecRandomCopyBytes(kSecRandomDefault, sizeof bsalt, bsalt) != errSecSuccess || !bderive()) return 2;
     word_forget();
     return kind == 1 && !bstore() ? 2 : 0;
+}
+
+static NSData *locked_text(const uint8_t *salt, const uint8_t *keys, const uint8_t *text, size_t n) {
+    NSMutableData *d = [NSMutableData dataWithBytes:BMAGIC length:4];
+    uint8_t iv[kCCBlockSizeAES128], seal[SEAL];
+    if (SecRandomCopyBytes(kSecRandomDefault, sizeof iv, iv) != errSecSuccess) return nil;
+    [d appendBytes:salt length:sizeof bsalt];
+    [d appendBytes:iv length:sizeof iv];
+    size_t head = d.length, got = 0;
+    [d increaseLengthBy:n + kCCBlockSizeAES128];
+    if (CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding, keys, 32, iv, text, n, (uint8_t *)d.mutableBytes + head, d.length - head, &got) != kCCSuccess) return nil;
+    d.length = head + got;
+    CCHmac(kCCHmacAlgSHA256, keys + 32, 32, d.bytes, d.length, seal);
+    [d appendBytes:seal length:sizeof seal];
+    return d;
+}
+
+static bool is_locked_file(NSData *d) { return d.length >= 4 + sizeof bsalt + 2 * kCCBlockSizeAES128 + SEAL && !memcmp(d.bytes, BMAGIC, 4); }
+
+// nil when the key is another one or the file is damaged.
+static NSData *opened_text(NSData *d, const uint8_t *keys) {
+    if (!is_locked_file(d)) return nil;
+    const uint8_t *b = d.bytes;
+    size_t head = 4 + sizeof bsalt + kCCBlockSizeAES128, body = d.length - SEAL, got = 0;
+    uint8_t seal[SEAL];
+    CCHmac(kCCHmacAlgSHA256, keys + 32, 32, b, body, seal);
+    NSMutableData *out = [NSMutableData dataWithLength:body - head];
+    if (timingsafe_bcmp(seal, b + body, SEAL) || CCCrypt(kCCDecrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding, keys, 32, b + 4 + sizeof bsalt, b + head, body - head, out.mutableBytes, out.length, &got) != kCCSuccess) return nil;
+    out.length = got;
+    return out;
 }
 
 // 0 written, 1 the folder is gone, 2 no key on this Mac, 3 could not write.
@@ -2842,17 +2917,8 @@ uint64_t nos_backup_write(const uint8_t *folder, size_t fn, const uint8_t *day, 
     NSFileManager *fm = NSFileManager.defaultManager;
     if (![fm fileExistsAtPath:dir isDirectory:&is_dir] || !is_dir) return 1;
     if (!private_one && !bload()) return 2;
-    NSMutableData *d = [NSMutableData dataWithBytes:BMAGIC length:4];
-    uint8_t iv[kCCBlockSizeAES128], seal[SEAL];
-    if (SecRandomCopyBytes(kSecRandomDefault, sizeof iv, iv) != errSecSuccess) return 3;
-    [d appendBytes:bsalt length:sizeof bsalt];
-    [d appendBytes:iv length:sizeof iv];
-    size_t head = d.length, got = 0;
-    [d increaseLengthBy:n + kCCBlockSizeAES128];
-    if (CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding, bkeys, 32, iv, text, n, (uint8_t *)d.mutableBytes + head, d.length - head, &got) != kCCSuccess) return 3;
-    d.length = head + got;
-    CCHmac(kCCHmacAlgSHA256, bkeys + 32, 32, d.bytes, d.length, seal);
-    [d appendBytes:seal length:sizeof seal];
+    NSData *d = locked_text(bsalt, bkeys, text, n);
+    if (!d) return 3;
     // The salt names this Mac's own backups, so two Macs can share a folder.
     NSString *mine = [NSString stringWithFormat:@" %02x%02x%02x%02x.nudgeosbackup", bsalt[0], bsalt[1], bsalt[2], bsalt[3]];
     NSString *lead = private_one ? @"NudgeOS private " : @"NudgeOS ";
@@ -2873,19 +2939,573 @@ uint64_t nos_backup_read(const uint8_t *path, size_t pn, uint8_t *out, size_t ca
     *size = 0;
     NSData *d = [NSData dataWithContentsOfFile:str(path, pn)];
     const uint8_t *b = d.bytes;
-    size_t head = 4 + sizeof bsalt + kCCBlockSizeAES128, got = 0;
-    if (d.length < head + kCCBlockSizeAES128 + SEAL || d.length > cap || memcmp(b, BMAGIC, 4)) { nos_backup_close(); return 1; }
+    if (!is_locked_file(d) || d.length > cap) { nos_backup_close(); return 1; }
     memcpy(bsalt, b + 4, sizeof bsalt);
-    size_t body = d.length - SEAL;
-    uint8_t seal[SEAL];
-    bool ok = bderive();
-    if (ok) {
-        CCHmac(kCCHmacAlgSHA256, bkeys + 32, 32, b, body, seal);
-        ok = !timingsafe_bcmp(seal, b + body, SEAL) && CCCrypt(kCCDecrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding, bkeys, 32, b + 4 + sizeof bsalt, b + head, body - head, out, cap, &got) == kCCSuccess;
-    }
+    NSData *open = bderive() ? opened_text(d, bkeys) : nil;
     nos_backup_close();
-    *size = ok ? got : 0;
-    return ok ? 0 : 2;
+    if (!open) return 2;
+    memcpy(out, open.bytes, open.length);
+    *size = open.length;
+    return 0;
+}
+
+// ---- sync: each Mac writes one locked file into the shared folder and reads those of the others
+//
+// The same lock as the backup. All Macs share one salt, so the keys are the same everywhere: the first Mac makes it, the
+// others take it from its file and prove the password on it. The keys stay in the Keychain of each Mac.
+
+static uint8_t skeys[80]; // salt, then keys
+static bool shas;
+static NSMutableDictionary<NSString *, NSString *> *sseen; // file: when and how big it was at the last look
+static NSMutableSet<NSString *> *sshut;                    // files that did not open
+static NSMutableArray<NSData *> *scame;
+static NSMutableDictionary<NSString *, NSData *> *lcame; // the newest of each Mac, not looked at yet
+static NSMutableDictionary<NSString *, NSString *> *lsent; // when it was sent
+static NSData *swrote;                                     // the ledger that is in the folder now
+static uint64_t sstate, smacs, sshut_n;
+static NSDate *slast; // when another Mac last wrote
+static bool sbusy;
+#define SYNC_END @".nudgeossync"
+
+int64_t nos_clock_ms(void) { return (int64_t)(NSDate.date.timeIntervalSince1970 * 1000); }
+
+static NSDictionary *sitem(void) { return @{(id)kSecClass: (id)kSecClassGenericPassword, (id)kSecAttrService: @"NudgeOS Sync", (id)kSecAttrAccount: @"key"}; }
+static NSString *stest(void) { return [home() stringByAppendingPathComponent:@".test-sync-key"]; } // the Keychain of test runs
+
+static bool sload(void) {
+    if (shas) return true;
+    NSData *d = test_board ? [NSData dataWithContentsOfFile:stest()] : nil;
+    if (!test_board) {
+        NSMutableDictionary *ask = [sitem() mutableCopy];
+        ask[(id)kSecReturnData] = @YES;
+        CFTypeRef got = NULL;
+        if (SecItemCopyMatching((CFDictionaryRef)ask, &got) != errSecSuccess) return false;
+        d = CFBridgingRelease(got);
+    }
+    if (d.length != sizeof skeys) return false;
+    memcpy(skeys, d.bytes, sizeof skeys);
+    return shas = true;
+}
+
+static bool sstore(void) {
+    memcpy(skeys, bsalt, sizeof bsalt);
+    memcpy(skeys + sizeof bsalt, bkeys, sizeof bkeys);
+    NSData *d = [NSData dataWithBytes:skeys length:sizeof skeys];
+    shas = true;
+    if (test_board) return [d writeToFile:stest() atomically:YES];
+    // Changed in place, so a failure never leaves this Mac without any key.
+    OSStatus was = SecItemUpdate((CFDictionaryRef)sitem(), (CFDictionaryRef)@{(id)kSecValueData: d});
+    if (was == errSecItemNotFound) {
+        NSMutableDictionary *add = [sitem() mutableCopy];
+        add[(id)kSecValueData] = d;
+        add[(id)kSecAttrLabel] = @"NudgeOS Sync";
+        was = SecItemAdd((CFDictionaryRef)add, NULL);
+    }
+    return shas = was == errSecSuccess;
+}
+
+// The same on this Mac every time, and it says nothing about the Mac.
+static NSString *own_sync_file(void) {
+    uuid_t id = {0};
+    struct timespec wait = {5, 0};
+    gethostuuid(id, &wait);
+    NSString *who = test_board ? home() : NSUserName();
+    NSMutableData *d = [NSMutableData dataWithBytes:id length:sizeof(uuid_t)];
+    [d appendData:[[@"NudgeOS sync " stringByAppendingString:who] dataUsingEncoding:NSUTF8StringEncoding]];
+    uint8_t h[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(d.bytes, (CC_LONG)d.length, h);
+    return [NSString stringWithFormat:@"NudgeOS sync %02x%02x%02x%02x%02x%02x" SYNC_END, h[0], h[1], h[2], h[3], h[4], h[5]];
+}
+
+static NSString *left_file(NSString *own) { return [own stringByReplacingOccurrencesOfString:@"NudgeOS sync " withString:@"NudgeOS sync left "]; }
+
+static NSArray<NSString *> *other_sync_files(NSString *dir) {
+    NSMutableArray *out = [NSMutableArray array];
+    NSString *mine = own_sync_file();
+    for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil])
+        if ([f hasPrefix:@"NudgeOS sync "] && [f hasSuffix:SYNC_END] && ![f isEqual:mine] && ![f isEqual:left_file(mine)]) [out addObject:[dir stringByAppendingPathComponent:f]];
+    return out;
+}
+
+static NSString *stamp_of(NSString *path) {
+    NSDictionary *a = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    return a ? [NSString stringWithFormat:@"%f %llu", a.fileModificationDate.timeIntervalSince1970, a.fileSize] : nil;
+}
+
+// The next look reads and writes everything again.
+void nos_sync_fresh(void) {
+    pthread_mutex_lock(&lock);
+    sseen = nil;
+    sshut = nil;
+    scame = nil;
+    lcame = nil;
+    swrote = nil;
+    sstate = 0;
+    pthread_mutex_unlock(&lock);
+}
+
+uint64_t nos_sync_join(const uint8_t *folder, size_t n, uint64_t anew) {
+    NSString *dir = str(folder, n);
+    __block NSArray<NSData *> *theirs = nil;
+    __block bool read = false;
+    // The drive may have to fetch the files first, and the window must not freeze meanwhile.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray *all = [NSMutableArray array];
+        for (NSString *f in other_sync_files(dir)) {
+            NSData *d = [NSData dataWithContentsOfFile:f];
+            if (is_locked_file(d)) [all addObject:d];
+        }
+        pthread_mutex_lock(&lock);
+        theirs = all;
+        read = true;
+        pthread_mutex_unlock(&lock);
+    });
+    for (int i = 0; ; i++) {
+        pthread_mutex_lock(&lock);
+        bool done = read;
+        pthread_mutex_unlock(&lock);
+        if (done) break;
+        if (i > 1000) return 6;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+        if (test_board) usleep(2000);
+    }
+    uint64_t did = 0;
+    NSMutableArray<NSData *> *kept = [NSMutableArray array];
+    if (anew) {
+        uint64_t r = nos_backup_password(4);
+        if (r) { nos_backup_close(); return r; }
+        // What the others wrote is in this Mac's ledger. Those still in use write again, with the new password.
+        // Something may be in them that this Mac has not read yet.
+        if (sload()) for (NSData *d in theirs) { NSData *open = opened_text(d, skeys + sizeof bsalt); if (open) [kept addObject:open]; }
+        for (NSString *f in other_sync_files(dir)) [NSFileManager.defaultManager removeItemAtPath:f error:nil];
+        did = 4;
+    } else if (theirs.count) {
+        if (nos_backup_password(3)) { nos_backup_close(); return 1; }
+        bool ok = false;
+        for (NSData *d in theirs) {
+            memcpy(bsalt, (const uint8_t *)d.bytes + 4, sizeof bsalt);
+            if ((ok = bderive() && opened_text(d, bkeys))) break;
+        }
+        if (!ok) { nos_backup_close(); return 3; }
+    } else if (bload()) {
+        did = 5;
+    } else {
+        uint64_t r = nos_backup_password(4);
+        if (r) { nos_backup_close(); return r; }
+        did = 4;
+    }
+    bool ok = sstore();
+    nos_backup_close();
+    nos_sync_fresh();
+    if (ok) [NSFileManager.defaultManager removeItemAtPath:left_file([dir stringByAppendingPathComponent:own_sync_file()]) error:nil];
+    pthread_mutex_lock(&lock);
+    if (kept.count) scame = kept;
+    pthread_mutex_unlock(&lock);
+    return ok ? did : 2;
+}
+
+void nos_sync_forget(const uint8_t *folder, size_t n) {
+    nos_live(0);
+    if (n) {
+        // It stays for a Mac that has not read the last change yet. "left" says that it is no Mac any more.
+        NSString *own = [str(folder, n) stringByAppendingPathComponent:own_sync_file()], *left = left_file(own);
+        [NSFileManager.defaultManager removeItemAtPath:left error:nil];
+        [NSFileManager.defaultManager moveItemAtPath:own toPath:left error:nil];
+        [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate: NSDate.date} ofItemAtPath:left error:nil];
+    }
+    memset_s(skeys, sizeof skeys, 0, sizeof skeys);
+    shas = false;
+    nos_sync_fresh();
+    if (test_board) [NSFileManager.defaultManager removeItemAtPath:stest() error:nil];
+    else SecItemDelete((CFDictionaryRef)sitem());
+}
+
+static uint64_t sync_work(NSString *dir, NSData *text, bool same, const uint8_t *key, NSMutableDictionary *seen, NSMutableSet *shut, NSMutableArray *came, uint64_t *macs) {
+    BOOL is_dir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:dir isDirectory:&is_dir] || !is_dir) return 2;
+    NSArray *files = other_sync_files(dir);
+    NSDate *last = nil;
+    for (NSString *f in files) {
+        // The drive may keep a copy of its own, such as "… (1)". That is no Mac.
+        if (f.lastPathComponent.length == own_sync_file().length) ++*macs;
+        NSDate *d = [NSFileManager.defaultManager attributesOfItemAtPath:f error:nil].fileModificationDate;
+        if (d && (!last || [d compare:last] == NSOrderedDescending)) last = d;
+    }
+    pthread_mutex_lock(&lock);
+    slast = last;
+    pthread_mutex_unlock(&lock);
+    for (NSString *f in files) {
+        // What was removed is forgotten after 90 days, so what a Mac left behind before that would bring it back.
+        if ([f containsString:@"NudgeOS sync left "]) {
+            NSDate *d = [NSFileManager.defaultManager attributesOfItemAtPath:f error:nil].fileModificationDate;
+            if (d && d.timeIntervalSinceNow < -89 * 86400.0) { [NSFileManager.defaultManager removeItemAtPath:f error:nil]; continue; }
+        }
+        NSString *stamp = stamp_of(f);
+        if (!stamp || [seen[f] isEqual:stamp]) continue;
+        // The drive may have to fetch it first. That is why this is not on the main thread.
+        NSData *d = [NSData dataWithContentsOfFile:f], *open = d.length < 8000000 ? opened_text(d, key + sizeof bsalt) : nil;
+        if (open) { [came addObject:open]; [shut removeObject:f]; } else if (![f containsString:@"NudgeOS sync left "]) [shut addObject:f];
+        // One that is still arriving changes again.
+        if (d) seen[f] = stamp;
+    }
+    [shut intersectSet:[NSSet setWithArray:files]];
+    NSString *own = [dir stringByAppendingPathComponent:own_sync_file()];
+    if (!same || ![NSFileManager.defaultManager fileExistsAtPath:own]) {
+        NSData *d = locked_text(key, key + sizeof bsalt, text.bytes, text.length), *p = [own dataUsingEncoding:NSUTF8StringEncoding];
+        if (!d || nos_write_file(p.bytes, p.length, d.bytes, d.length)) return 3;
+    }
+    return 1;
+}
+
+void nos_sync(const uint8_t *folder, size_t fn, const uint8_t *text, size_t n) {
+    NSString *dir = str(folder, fn);
+    NSData *t = [NSData dataWithBytes:text length:n];
+    bool has = sload();
+    pthread_mutex_lock(&lock);
+    bool busy = sbusy;
+    if (!busy && !has) sstate = 4;
+    if (!busy && has) sbusy = true;
+    NSMutableDictionary *seen = sseen = sseen ?: [NSMutableDictionary dictionary];
+    NSMutableSet *shut = sshut = sshut ?: [NSMutableSet set];
+    bool same = [swrote isEqual:t];
+    pthread_mutex_unlock(&lock);
+    if (busy || !has) return;
+    NSData *key = [NSData dataWithBytes:skeys length:sizeof skeys];
+    void (^work)(void) = ^{
+        NSMutableArray *came = [NSMutableArray array];
+        uint64_t macs = 0, r = sync_work(dir, t, same, key.bytes, seen, shut, came, &macs);
+        pthread_mutex_lock(&lock);
+        sbusy = false;
+        // Set up anew meanwhile: this look was for the old folder.
+        if (seen == sseen) {
+            sstate = r;
+            if (r == 1) swrote = t;
+            smacs = macs;
+            sshut_n = shut.count;
+            scame = scame ?: [NSMutableArray array];
+            [scame addObjectsFromArray:came];
+        }
+        pthread_mutex_unlock(&lock);
+    };
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), work);
+    // A test run may end right after this.
+    for (int i = 0; test_board && i < 1000; i++) {
+        pthread_mutex_lock(&lock);
+        busy = sbusy;
+        pthread_mutex_unlock(&lock);
+        if (!busy) break;
+        usleep(5000);
+    }
+}
+
+uint64_t nos_sync_state(uint64_t *macs, uint64_t *shut) {
+    pthread_mutex_lock(&lock);
+    uint64_t s = sstate;
+    sstate = 0;
+    *macs = smacs;
+    *shut = sshut_n;
+    pthread_mutex_unlock(&lock);
+    return s;
+}
+
+// ---- live: Macs on the same network tell each other at once, without waiting for the drive
+//
+// Each Mac announces itself with Bonjour under a random name that only Macs with the same password can tell from others,
+// and takes a new one every hour. The connection is TLS with a key made from that password (PSK), so both sides prove it
+// before anything is sent. A stranger gets nothing to try passwords on, and an old recording is worth nothing.
+
+static dispatch_queue_t liveq;
+static nw_browser_t browser;
+static nw_listener_t listener;
+static NSMutableDictionary<NSString *, nw_endpoint_t> *peers;
+static NSMutableSet<NSString *> *near;  // peers that took the last ledger
+static NSMutableDictionary<NSString *, NSData *> *told; // what each peer has got
+static NSData *livetext, *livekey;
+static NSString *livename, *liveid;
+static uint64_t live_n, live_in, live_run;
+static bool came;
+#define LIVE_MAX 8000000u
+
+static void live_count(void) {
+    pthread_mutex_lock(&lock);
+    live_n = near.count;
+    pthread_mutex_unlock(&lock);
+}
+
+static NSString *live_name(NSString *random) {
+    uint8_t h[CC_SHA256_DIGEST_LENGTH];
+    NSData *d = [[@"nudgeos live name " stringByAppendingString:random] dataUsingEncoding:NSUTF8StringEncoding];
+    CCHmac(kCCHmacAlgSHA256, (const uint8_t *)livekey.bytes + sizeof bsalt + 32, 32, d.bytes, d.length, h);
+    return [NSString stringWithFormat:@"%@-%02x%02x%02x%02x%02x%02x", random, h[0], h[1], h[2], h[3], h[4], h[5]];
+}
+
+static bool live_ours(NSString *name) { return name.length == 21 && livekey && [name isEqual:live_name([name substringToIndex:8])]; }
+
+static nw_parameters_t live_how(void) {
+    uint8_t h[CC_SHA256_DIGEST_LENGTH];
+    CCHmac(kCCHmacAlgSHA256, (const uint8_t *)livekey.bytes + sizeof bsalt + 32, 32, "nudgeos live tls", 16, h);
+    dispatch_data_t psk = dispatch_data_create(h, sizeof h, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT), who = dispatch_data_create("nudgeos", 7, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    return nw_parameters_create_secure_tcp(^(nw_protocol_options_t o) {
+        sec_protocol_options_t s = nw_tls_copy_sec_protocol_options(o);
+        sec_protocol_options_add_pre_shared_key(s, psk, who);
+        sec_protocol_options_append_tls_ciphersuite(s, (tls_ciphersuite_t)TLS_PSK_WITH_AES_128_GCM_SHA256);
+        sec_protocol_options_set_min_tls_protocol_version(s, tls_protocol_version_TLSv12);
+        sec_protocol_options_set_max_tls_protocol_version(s, tls_protocol_version_TLSv12);
+    }, NW_PARAMETERS_DEFAULT_CONFIGURATION);
+}
+
+static void live_tell(NSString *name, int tries) {
+    nw_endpoint_t to = peers[name];
+    NSData *text = livetext, *key = livekey;
+    if (!to || !text.length || !key || [told[name] isEqual:text]) return;
+    // First who it is from, so that only the newest of each Mac has to be kept.
+    // The time comes with it, because two that follow each other may arrive the other way round.
+    NSMutableData *from = [[[liveid stringByAppendingFormat:@"%016llx", (unsigned long long)nos_clock_ms()] dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    [from appendData:text];
+    NSData *d = locked_text(key.bytes, (const uint8_t *)key.bytes + sizeof bsalt, from.bytes, from.length);
+    if (!d || d.length > LIVE_MAX) return;
+    told[name] = text; // not twice at the same time
+    uint32_t n = htonl((uint32_t)d.length);
+    NSMutableData *all = [NSMutableData dataWithBytes:&n length:4];
+    [all appendData:d];
+    uint64_t run = live_run;
+    nw_connection_t c = nw_connection_create(to, live_how());
+    __block bool over = false;
+    void (^end)(bool) = ^(bool ok) {
+        if (over) return;
+        over = true;
+        nw_connection_cancel(c);
+        if (run != live_run) return;
+        if (ok) [near addObject:name]; else { [near removeObject:name]; if ([told[name] isEqual:text]) [told removeObjectForKey:name]; }
+        live_count();
+        if (!ok && tries > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), liveq, ^{ if (run == live_run) live_tell(name, tries - 1); });
+    };
+    nw_connection_set_queue(c, liveq);
+    nw_connection_set_state_changed_handler(c, ^(nw_connection_state_t s, nw_error_t e) {
+        (void)e;
+        if (s == nw_connection_state_failed || s == nw_connection_state_waiting) end(false);
+        if (s != nw_connection_state_ready) return;
+        dispatch_data_t body = dispatch_data_create(all.bytes, all.length, liveq, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        nw_connection_send(c, body, NW_CONNECTION_FINAL_MESSAGE_CONTEXT, true, ^(nw_error_t bad) {
+            if (bad) { end(false); return; }
+            // One byte back says that it arrived whole. Only a Mac with the password gets this far.
+            nw_connection_receive(c, 1, 1, ^(dispatch_data_t got, nw_content_context_t x, bool last, nw_error_t no) {
+                (void)x; (void)last;
+                end(got && !no);
+            });
+        });
+    });
+    nw_connection_start(c);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), liveq, ^{ end(false); });
+}
+
+static void live_take(nw_connection_t c) {
+    if (live_in >= 8) { nw_connection_cancel(c); return; }
+    live_in++;
+    uint64_t run = live_run;
+    __block bool over = false, ready = false;
+    void (^end)(void) = ^{ if (!over) { over = true; live_in--; nw_connection_cancel(c); } };
+    nw_connection_set_queue(c, liveq);
+    nw_connection_set_state_changed_handler(c, ^(nw_connection_state_t s, nw_error_t e) { (void)e; if (s == nw_connection_state_ready) ready = true; if (s == nw_connection_state_failed) end(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), liveq, ^{ if (!ready) end(); });
+    nw_connection_start(c);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), liveq, ^{ end(); });
+    nw_connection_receive(c, 4, 4, ^(dispatch_data_t head, nw_content_context_t x, bool last, nw_error_t e) {
+        (void)x; (void)last;
+        uint32_t n = 0;
+        if (!head || e || dispatch_data_get_size(head) != 4) { end(); return; }
+        [(NSData *)head getBytes:&n length:4];
+        n = ntohl(n);
+        if (n < 4 || n > LIVE_MAX) { end(); return; }
+        nw_connection_receive(c, n, n, ^(dispatch_data_t body, nw_content_context_t x2, bool last2, nw_error_t e2) {
+            (void)x2; (void)last2;
+            NSData *d = body && !e2 ? [NSData dataWithData:(NSData *)body] : nil;
+            NSData *open = d && livekey && run == live_run ? opened_text(d, (const uint8_t *)livekey.bytes + sizeof bsalt) : nil;
+            NSString *from = open.length > 28 ? [[NSString alloc] initWithData:[open subdataWithRange:NSMakeRange(0, 28)] encoding:NSASCIIStringEncoding] : nil;
+            NSString *sent = from.length == 28 ? [from substringFromIndex:12] : nil;
+            from = sent ? [from substringToIndex:12] : nil;
+            // From this Mac itself: somebody led the connection back.
+            if (!from || [from isEqual:liveid]) { end(); return; }
+            pthread_mutex_lock(&lock);
+            lcame = lcame ?: [NSMutableDictionary dictionary];
+            bool first = !lcame.count, room = lcame[from] || lcame.count < 32;
+            if (first) lsent = [NSMutableDictionary dictionary];
+            if (room) {
+                if (!lsent[from] || [lsent[from] compare:sent] != NSOrderedDescending) { lcame[from] = [open subdataWithRange:NSMakeRange(28, open.length - 28)]; lsent[from] = sent; }
+                came = true;
+            }
+            pthread_mutex_unlock(&lock);
+            if (!room) { end(); return; }
+            if (first) post(EV_LIVE);
+            nw_connection_send(c, dispatch_data_create("1", 1, liveq, DISPATCH_DATA_DESTRUCTOR_DEFAULT), NW_CONNECTION_FINAL_MESSAGE_CONTEXT, true, ^(nw_error_t no) { (void)no; end(); });
+        });
+    });
+}
+
+static void live_stop(void) {
+    live_run++;
+    if (browser) nw_browser_cancel(browser);
+    if (listener) nw_listener_cancel(listener);
+    browser = nil;
+    listener = nil;
+    peers = [NSMutableDictionary dictionary];
+    near = [NSMutableSet set];
+    told = [NSMutableDictionary dictionary];
+    live_count();
+}
+
+static void live_met(NSString *name, nw_endpoint_t e) {
+    if (peers.count >= 32) return;
+    // Back after a while away: it may have missed something.
+    if (!peers[name]) [told removeObjectForKey:name];
+    peers[name] = e;
+    live_tell(name, 3);
+}
+
+static void live_left(NSString *name) {
+    [peers removeObjectForKey:name];
+    [near removeObject:name];
+    live_count();
+}
+
+// Test runs stay inside this computer: instead of Bonjour, a folder where each made-up Mac writes its port.
+// "network" uses the real one, to try it between two real computers.
+static NSString *live_test(void) {
+    NSString *dir = test_board ? NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_LIVE"] : nil;
+    return [dir isEqual:@"network"] ? nil : dir;
+}
+
+static void live_look(uint64_t run) {
+    if (run != live_run) return;
+    NSString *dir = live_test();
+    NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString *n in all) {
+        if (!live_ours(n) || [n isEqual:livename] || peers[n]) continue;
+        NSString *port = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:n] encoding:NSUTF8StringEncoding error:nil];
+        if (port.length) live_met(n, nw_endpoint_create_host("127.0.0.1", port.UTF8String));
+    }
+    for (NSString *n in peers.allKeys) if (![all containsObject:n]) live_left(n);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), liveq, ^{ live_look(run); });
+}
+
+static void live_start(void) {
+    live_stop();
+    if (!livekey) return;
+    uint64_t run = live_run;
+    // After sleep, or when the network changed, a new start is the simplest thing that always works.
+    void (^again)(void) = ^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), liveq, ^{ if (run == live_run) live_start(); }); };
+    livename = live_name([NSString stringWithFormat:@"%08x", arc4random()]);
+    NSString *mine = livename;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3600 * NSEC_PER_SEC), liveq, ^{ if (run == live_run) live_start(); });
+    nw_parameters_t how = live_how();
+    if (live_test()) nw_parameters_set_required_interface_type(how, nw_interface_type_loopback);
+    listener = nw_listener_create(how);
+    if (!listener) { again(); return; }
+    nw_listener_set_queue(listener, liveq);
+    if (!live_test()) nw_listener_set_advertise_descriptor(listener, nw_advertise_descriptor_create_bonjour_service(mine.UTF8String, "_nudgeos._tcp", NULL));
+    nw_listener_set_new_connection_handler(listener, ^(nw_connection_t c) { live_take(c); });
+    nw_listener_set_state_changed_handler(listener, ^(nw_listener_state_t s, nw_error_t e) { 
+        (void)e;
+        if (s == nw_listener_state_failed) again();
+        if (s == nw_listener_state_ready && live_test() && run == live_run)
+            [[NSString stringWithFormat:@"%d", nw_listener_get_port(listener)] writeToFile:[live_test() stringByAppendingPathComponent:mine] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    });
+    nw_listener_start(listener);
+    if (live_test()) { live_look(run); return; }
+    browser = nw_browser_create(nw_browse_descriptor_create_bonjour_service("_nudgeos._tcp", NULL), nw_parameters_create());
+    nw_browser_set_queue(browser, liveq);
+    nw_browser_set_state_changed_handler(browser, ^(nw_browser_state_t s, nw_error_t e) { (void)e; if (s == nw_browser_state_failed) again(); });
+    nw_browser_set_browse_results_changed_handler(browser, ^(nw_browse_result_t old, nw_browse_result_t new, bool all) {
+        (void)all;
+        if (run != live_run) return;
+        for (int i = 0; i < 2; i++) {
+            nw_browse_result_t r = i ? new : old;
+            nw_endpoint_t e = r ? nw_browse_result_copy_endpoint(r) : nil;
+            const char *n = e && nw_endpoint_get_type(e) == nw_endpoint_type_bonjour_service ? nw_endpoint_get_bonjour_service_name(e) : NULL;
+            NSString *name = n ? [NSString stringWithUTF8String:n] : nil;
+            if (!name || !live_ours(name) || [name isEqual:mine]) continue;
+            if (i) live_met(name, e); else live_left(name);
+        }
+    });
+    nw_browser_start(browser);
+}
+
+void nos_live(uint64_t on) {
+    if (test_board && !NSProcessInfo.processInfo.environment[@"NUDGEOS_TEST_LIVE"]) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ liveq = dispatch_queue_create("nudgeos.live", DISPATCH_QUEUE_SERIAL); });
+    NSData *key = on && sload() ? [NSData dataWithBytes:skeys length:sizeof skeys] : nil;
+    NSString *file = own_sync_file();
+    dispatch_async(liveq, ^{
+        if (key == livekey || [key isEqual:livekey]) return;
+        livekey = key;
+        if (!key) { livetext = nil; live_stop(); return; }
+        liveid = [file substringWithRange:NSMakeRange(13, 12)];
+        live_start();
+    });
+}
+
+void nos_live_send(const uint8_t *text, size_t n) {
+    if (!liveq) return;
+    NSData *t = [NSData dataWithBytes:text length:n];
+    dispatch_async(liveq, ^{
+        if (!livekey) return;
+        livetext = t;
+        for (NSString *name in peers.allKeys) live_tell(name, 3);
+    });
+}
+
+uint64_t nos_live_macs(void) {
+    pthread_mutex_lock(&lock);
+    uint64_t n = live_n;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
+// 1 once after something came in directly.
+uint64_t nos_came(void) {
+    pthread_mutex_lock(&lock);
+    bool c = came;
+    came = false;
+    pthread_mutex_unlock(&lock);
+    return c;
+}
+
+// Another number when one of these files was written.
+uint64_t nos_stamp(const uint8_t *folder, size_t fn, const uint8_t *names, size_t n) {
+    NSString *dir = str(folder, fn);
+    uint64_t h = 1469598103934665603ull;
+    for (NSString *f in [str(names, n) componentsSeparatedByString:@"\n"]) {
+        struct stat st = {0};
+        stat([dir stringByAppendingPathComponent:f].fileSystemRepresentation, &st);
+        uint64_t part[4] = {(uint64_t)st.st_mtimespec.tv_sec, (uint64_t)st.st_mtimespec.tv_nsec, (uint64_t)st.st_size, (uint64_t)st.st_ino};
+        for (int i = 0; i < 4; i++) h = (h ^ part[i]) * 1099511628211ull;
+    }
+    return h;
+}
+
+uint64_t nos_sync_age(void) {
+    pthread_mutex_lock(&lock);
+    NSTimeInterval s = slast ? -slast.timeIntervalSinceNow : 0;
+    pthread_mutex_unlock(&lock);
+    return s > 0 ? (uint64_t)(s / 60) : 0;
+}
+
+uint64_t nos_sync_take(uint8_t *out, size_t cap, uint64_t *size) {
+    *size = 0;
+    pthread_mutex_lock(&lock);
+    NSData *d = scame.firstObject;
+    if (d) [scame removeObjectAtIndex:0]; else {
+        NSString *from = lcame.allKeys.firstObject;
+        if (from) { d = lcame[from]; [lcame removeObjectForKey:from]; }
+    }
+    pthread_mutex_unlock(&lock);
+    if (!d) return 0;
+    if (d.length <= cap) {
+        memcpy(out, d.bytes, d.length);
+        *size = d.length;
+    }
+    return 1;
 }
 
 // ---- the two local models, fetched only when the person picks them

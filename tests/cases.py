@@ -50,8 +50,8 @@ case("shortcuts: strange links are refused", "shortcut x = open javascript:alert
 case("shortcuts: a file that is gone", "shortcut old = open /no/such/file", "@esc", "old", see=["I could not find"])
 case("shortcuts: a program that fails", "shortcut bad = run exit 3", "@esc", "shortcut worse = run false", "@esc", "worse", see=["Stopped with an error."])
 case("shortcuts: the example in the app works", "my shortcuts", "team = open https://meet.example.com/team", "@esc", "team", see=["team = open", "Opened https://meet.example.com/team"], has={"shortcuts.txt": "team\topen"})
-case("shortcuts: a program from a backup is asked about once", "up", "@2", "@esc", "up", files={"shortcuts.txt": "up\tcheck echo from-backup\n"}, see=["came with a backup", "from-backup"], has={"shortcuts.txt": "up\trun echo"})
-case("shortcuts: a program from a backup, answered no", "up", "@1", files={"shortcuts.txt": "up\tcheck echo from-backup\n"}, see=["came with a backup"], has={"shortcuts.txt": "up\tcheck"})
+case("shortcuts: a program from a backup is asked about once", "up", "@2", "@esc", "up", files={"shortcuts.txt": "up\tcheck echo from-backup\n"}, see=["came from a backup", "from-backup"], has={"shortcuts.txt": "up\trun echo"})
+case("shortcuts: a program from a backup, answered no", "up", "@1", files={"shortcuts.txt": "up\tcheck echo from-backup\n"}, see=["came from a backup"], has={"shortcuts.txt": "up\tcheck"})
 case("shortcuts: remove one that is not there", "remove shortcut nothing", see=["I have no shortcut called nothing."])
 case("shortcuts: broken lines are skipped", "my shortcuts", files={"shortcuts.txt": "garbage\n\t\nok\tcopy fine\n"}, see=["Ok"], has={"shortcuts.txt": "garbage"})
 
@@ -134,6 +134,192 @@ case("backup: off", "set up backup", "@esc", "turn off backup", env=B, see=["Bac
 case("backup: no folder picked", "set up backup", see=["Nothing changed."], lacks={"settings.txt": "backup\t/"})
 case("backup: restore of a file that is none", "restore", env={**B, "NUDGEOS_TEST_PICK": "~/NudgeOS 2026-12-01 09.00.nudgeosbackup"}, files={"~/NudgeOS 2026-12-01 09.00.nudgeosbackup": "hello", "tasks.txt": "open\t-\tKeep me\n"}, has={"tasks.txt": "Keep me"}, never=["Restored"])
 
+# ---- sync between Macs
+def same(*want, lacks=(), f="tasks.txt", on="ab"):
+    def look(w):
+        for m in on:
+            for t in want:
+                if t not in w.read(m, f): return f"Mac {m} lacks {t!r} in {f}: {w.read(m, f)!r}"
+            for t in lacks:
+                if t in w.read(m, f): return f"Mac {m} still has {t!r} in {f}"
+    return look
+def all_of(*checks): return lambda w: next((m for m in (c(w) for c in checks) if m), None)
+def says(mac, t): return lambda w: None if t in w.said[mac] else f"Mac {mac} did not say {t!r}: {w.said[mac][-300:]!r}"
+MILK, BREAD = {"tasks.txt": "open\t-\tMilk\n"}, {"tasks.txt": "open\t-\tBread\n"}
+AB = {"a": MILK, "b": BREAD}
+JOIN = (("a", "set up sync"), ("b", "set up sync"), ("a", "sync now"))
+
+macs("sync: two Macs become one list", *JOIN, files=AB, check=all_of(same("Milk", "Bread"), says("a", "In sync with 1 other Mac."), says("b", "In sync with 1 other Mac.")))
+macs("sync: three Macs, and nothing twice", *JOIN, ("c", "set up sync"), ("a", "sync now"), ("b", "sync now"), ("a", "sync now"), files={**AB, "c": {"tasks.txt": "open\t-\tEggs\n"}},
+    check=all_of(same("Milk", "Bread", "Eggs", on="abc"), lambda w: None if all(w.read(m, "tasks.txt").count("\n") == 3 for m in "abc") else "a task is there twice"))
+macs("sync: done on one is done on the other", *JOIN, ("b", "done with milk", "@esc", "sync now"), ("a", "sync now"), files=AB, check=same("done\t", "Bread", lacks=["open\t-\tMilk"]))
+macs("sync: undo travels too", *JOIN, ("b", "add a task, wrong one", "@esc", "sync now", "@esc", "undo", "@esc", "sync now"), ("a", "sync now"), files=AB, check=same("Milk", lacks=["rong one"]))
+macs("sync: both change while apart", *JOIN, ("a", "add a task, from a"), ("b", "add a task, from b", "@esc", "done with milk", "@esc", "sync now"), ("a", "sync now"), ("b", "sync now"), files=AB,
+    check=same("rom a", "rom b", "Bread", lacks=["open\t-\tMilk"]))
+macs("sync: a wrong password gets nothing", ("a", "set up sync"), lambda w: w.type("b", "set up sync", NUDGEOS_TEST_PASSWORD="another-word-22"), ("a", "sync now"), files=AB,
+    check=all_of(same("Bread", lacks=["Milk"], on="b"), same("Milk", lacks=["Bread"], on="a"), says("b", "That is not the password"), lambda w: None if len(w.shared()) == 1 else "the wrong one wrote a file"))
+macs("sync: nobody can read it in the drive", *JOIN, files=AB, check=lambda w: None if len(w.shared()) == 2 and not any(b"Milk" in f.read_bytes() or b"Bread" in f.read_bytes() for f in w.shared()) else "missing, or readable")
+macs("sync: a damaged file changes nothing", *JOIN, lambda w: [f.write_bytes(f.read_bytes()[:-9] + b"damaged!!") for f in w.shared()], ("a", "sync now"), files=AB, check=all_of(same("Milk", "Bread"), says("a", "I can't open")))
+macs("sync: half a file changes nothing", *JOIN, lambda w: [f.write_bytes(f.read_bytes()[:40]) for f in w.shared()], ("a", "sync now"), files=AB, check=same("Milk", "Bread"))
+macs("sync: an old file coming back changes nothing", *JOIN, lambda w: setattr(w, "old", {f: f.read_bytes() for f in w.shared()}), ("b", "done with milk", "@esc", "sync now"), ("a", "sync now"),
+    lambda w: [f.write_bytes(t) for f, t in w.old.items()], ("a", "sync now"), ("b", "sync now"), files=AB, check=same("done\t", lacks=["open\t-\tMilk"]))
+macs("sync: the folder is gone", *JOIN, lambda w: w.drive.rename(w.root / "elsewhere"), ("a", "sync now"), files=AB, check=all_of(same("Milk", "Bread"), says("a", "I can't find the shared folder")))
+macs("sync: a lost list comes back", *JOIN, lambda w: w.path("a", "tasks.txt").unlink(), ("a", "sync now"), ("b", "sync now"), files=AB, check=same("Milk", "Bread"))
+macs("sync: a list that cannot be read stays as it is", *JOIN, lambda w: w.path("a", "tasks.txt").write_bytes(b"\xff\xfe broken"), ("a", "sync now"), ("b", "sync now"), files=AB,
+    check=all_of(same("Milk", "Bread", on="b"), lambda w: None if w.path("a", "tasks.txt").read_bytes() == b"\xff\xfe broken" else "it was written over"))
+macs("sync: off means off", *JOIN, ("b", "turn off sync"), ("a", "add a task, only a", "@esc", "sync now"), ("b", "sync now"), files=AB, check=all_of(same("Milk", "Bread", lacks=["nly a"], on="b"), says("b", "Sync is off.")))
+macs("sync: not set up", ("a", "sync now"), files=AB, check=says("a", "Sync is off."))
+macs("sync: settings and accounts of one Mac stay there", *JOIN, files={"a": {"settings.txt": "writer\tclaude\nalways\ton\npet\tFox\n", "accounts.txt": "GitHub\n"}, "b": {}},
+    check=all_of(same("pet\tFox", f="settings.txt"), same("writer", "always", f="settings.txt", on="a"), same(lacks=["writer\tclaude", "always\ton"], f="settings.txt", on="b"), lambda w: "accounts travelled" if "GitHub" in w.read("b", "accounts.txt") else None))
+macs("sync: Private never travels", lambda w: w.path("a", "private.bin").write_bytes(b"made up"), *JOIN, files=AB, check=lambda w: "Private is on the other Mac" if w.path("b", "private.bin").exists() else None)
+macs("sync: a program from another Mac asks first", *JOIN, ("b", "hello"), files={"a": {"shortcuts.txt": "hello\trun touch ~/ran\nsig\tcopy Hi\n"}},
+    check=all_of(same("hello\tcheck touch", "sig\tcopy Hi", f="shortcuts.txt", on="b"), same("hello\trun touch", f="shortcuts.txt", on="a"), lambda w: "it ran" if (w.homes["b"] / "ran").exists() else None))
+macs("sync: nudges come once and keep their own time", *JOIN, ("b", "stop water nudges", "@esc", "sync now"), ("a", "sync now"), ("b", "sync now"), files={"a": {"nudges.txt": "water\tevery 180\ton\t5\t\nstretch\tevery 60\ton\t7\t\n"}, "b": {"nudges.txt": "stretch\tevery 60\ton\t9\t\n"}},
+    check=all_of(same("stretch\tevery 60\ton", lacks=["water\tevery 180\ton"], f="nudges.txt"), lambda w: None if all(w.read(m, "nudges.txt").count("stretch") == 1 for m in "ab") else "twice"))
+macs("sync: restoring adds and removes nothing elsewhere", ("a", "set up backup"), *JOIN, ("a", "add a task, later one", "@esc", "sync now"), ("b", "sync now"), ("a", "restore", "@esc", "sync now"), ("b", "sync now"), files=AB, check=same("Milk", "Bread", "ater one"))
+def muddle(seed):
+    """Three Macs, random changes, syncing now and then. In the end all are the same, and nothing that nobody removed is lost."""
+    def go(w):
+        r = random.Random(seed); n = 0; gone = set(); w.keep = set()
+        for m in "abc": w.type(m, "set up sync")
+        for _ in range(24):
+            m = r.choice("abc"); lines = w.read(m, "tasks.txt").splitlines()
+            if r.random() < .6 or not lines:
+                n += 1; lines.insert(r.randint(0, len(lines)), f"open\t-\tThing {n}"); w.keep.add(f"Thing {n}")
+            elif r.random() < .5:
+                t = lines.pop(r.randrange(len(lines))); gone.add(t.split("\t")[2])
+            else:
+                i = r.randrange(len(lines)); lines[i] = lines[i].replace("open", "done", 1)
+            w.path(m, "tasks.txt").write_text("".join(l + "\n" for l in lines))
+            if r.random() < .6: w.type(r.choice("abc"), "sync now")
+            else: w.type(m, "sync now")
+        for m in "abcabcabc": w.type(m, "sync now")
+        w.keep -= gone
+    return go
+def settled(w):
+    all = [sorted(w.read(m, "tasks.txt").splitlines()) for m in "abc"]
+    if not all[0] == all[1] == all[2]: return f"not the same: {all}"
+    if len(set(all[0])) != len(all[0]): return "something is there twice"
+    lost = [t for t in w.keep if not any(l.endswith("\t" + t) for l in all[0])]
+    return f"lost: {lost}" if lost else None
+for seed in (1, 2, 3, 4): macs(f"sync: a muddle, {seed}", muddle(seed), check=settled)
+def alone(w):
+    # Nobody types anything on b: it has to find the change by itself.
+    t = threading.Thread(target=lambda: w.type("b", "@loop 24")); t.start(); time.sleep(2)
+    w.type("a", "add a task, by itself", "@esc", "sync now"); t.join()
+macs("sync: runs by itself", *JOIN, alone, files={"a": MILK, "b": {**BREAD, "settings.txt": "asked models\tyes\n"}}, check=same("y itself"))
+ROUND = (("a", "sync now"), ("b", "sync now"), ("a", "sync now"))
+def write(mac, f, t): return lambda w: w.path(mac, f).write_text(t)
+def port_dir(w): d = w.root / "ports"; d.mkdir(exist_ok=True); return d
+def live(w, macs="ab", odd=None, secs=12):
+    """All run with nobody at them, a gets a task: how long until the others have it? The drive takes no part."""
+    on = {"NUDGEOS_TEST_LIVE": str(port_dir(w))}
+    ts = [threading.Thread(target=lambda m=m: w.type(m, f"@loop {secs}", **on)) for m in macs]
+    for t in ts: t.start()
+    time.sleep(4); w.drive.rename(w.root / "away")
+    if odd: odd(w)
+    w.path("a", "tasks.txt").write_text(w.read("a", "tasks.txt") + "open\t-\tRight now\n"); t0 = time.time()
+    while time.time() - t0 < 6 and not all("Right now" in w.read(m, "tasks.txt") for m in macs): time.sleep(.02)
+    w.took = time.time() - t0
+    for t in ts: t.join()
+def soon(w): return None if w.took < 1.5 else f"took {w.took:.1f} s"
+READY = {"settings.txt": "asked models\tyes\n"}
+LIVE = {"a": {**MILK, **READY}, "b": {**BREAD, **READY}, "c": READY}
+macs("live: a change is there within a second", *JOIN, live, files=LIVE, check=all_of(soon, same("Right now", "Milk", "Bread")))
+macs("live: three Macs", *JOIN, ("c", "set up sync"), lambda w: live(w, "abc"), files=LIVE, check=all_of(soon, same("Right now", "Milk", "Bread", on="abc"), lambda w: None if len({w.read(m, "tasks.txt").count("\n") for m in "abc"}) == 1 else "not the same"))
+def knock(w):
+    """Somebody on the network without the password: nonsense, a huge size, half a message, a silent line, an old locked file of another password."""
+    for f in port_dir(w).iterdir():
+        for junk in (b"hello", b"\xff\xff\xff\xff", b"\x00\x00\x01\x00abc", b"", b"\x00\x00\x00\x80NOSB" + os.urandom(124)):
+            c = socket.create_connection(("127.0.0.1", int(f.read_text())), 3); c.sendall(junk); w.lines = getattr(w, "lines", []) + [c]
+        c.settimeout(2)
+        try: got = c.recv(10)
+        except OSError: got = b""
+        if got and not got.startswith(b"\x15\x03"): w.bad.append(  # a TLS alert says only "refused"
+            f"a stranger got an answer: {got!r}")
+macs("live: strangers bring and get nothing", *JOIN, lambda w: live(w, odd=knock), files=LIVE, check=all_of(soon, same("Right now", "Milk", "Bread"), lambda w: None if w.read("b", "tasks.txt").count("\n") == 3 else "something came in"))
+macs("live: another password is another group", ("a", "set up sync"), lambda w: w.drive.rename(w.root / "d1"), lambda w: w.drive.mkdir(), lambda w: w.type("b", "set up sync", NUDGEOS_TEST_PASSWORD="another-word-22"), lambda w: live(w), files=LIVE,
+    check=lambda w: "the lists met" if "Milk" in w.read("b", "tasks.txt") or "Right now" in w.read("b", "tasks.txt") or "Bread" in w.read("a", "tasks.txt") else None)
+macs("live: off is off", *JOIN, ("b", "turn off sync"), live, files=LIVE, check=same("Milk", "Bread", lacks=["Right now"], on="b"))
+def both(w): w.path("b", "tasks.txt").write_text(w.read("b", "tasks.txt") + "open\t-\tFrom b\n")
+macs("live: both at the same moment", *JOIN, lambda w: live(w, odd=both), files=LIVE, check=all_of(soon, same("Right now", "From b", "Milk", "Bread")))
+def fake(w):
+    """b is gone, and somebody else answers under its name: says yes to everything, and keeps what it gets."""
+    on = {"NUDGEOS_TEST_LIVE": str(port_dir(w))}; w.type("b", "@loop 3", **on)
+    name = max(port_dir(w).iterdir(), key=lambda f: f.stat().st_mtime); got = []; s = socket.create_server(("127.0.0.1", 0)); s.settimeout(9); name.write_text(str(s.getsockname()[1]))
+    def serve():
+        try:
+            while True:
+                c, _ = s.accept(); c.settimeout(1)
+                try: c.sendall(b"1"); got.append(c.recv(100000)); c.sendall(got[-1])
+                except OSError: pass
+        except OSError: pass
+    t = threading.Thread(target=serve); t.start(); w.type("a", "add a task, for b only", "@esc", "@loop 5", "sync", **on); s.close(); t.join()
+    if not got: w.bad.append("nobody called the stranger, so nothing was tested")
+    if any(b"NOSB" in g or b"b only" in g or len(g) > 700 for g in got): w.bad.append("the stranger got the list")
+    if "Live" in w.said["a"]: w.bad.append("says live with a stranger")
+macs("live: a stranger under a known name gets nothing", *JOIN, fake, files=LIVE, check=lambda w: None)
+def many(w): p = w.path("b", "tasks.txt"); [(p.write_text(p.read_text() + f"open\t-\tFast {i}\n"), time.sleep(.4)) for i in range(5)]
+macs("live: many changes in a row all arrive", *JOIN, lambda w: live(w, odd=many), files=LIVE, check=all_of(soon, same("Right now", *[f"Fast {i}" for i in range(5)])))
+OLDNEW = {"a": {"shortcuts.txt": "sig\tcopy AAA\n", "settings.txt": "pet\tCat\n"}, "b": {"shortcuts.txt": "sig\tcopy zzz\n", "settings.txt": "pet\tFox\n"}}
+macs("sync: restore first, then the first Mac still wins", ("a", "set up backup", "@esc", "restore"), *JOIN, *ROUND, files=OLDNEW, check=all_of(same("copy AAA", lacks=["zzz"], f="shortcuts.txt"), same("pet\tCat", lacks=["Fox"], f="settings.txt")))
+def aged(w):
+    p = w.path("a", "sync.txt"); p.write_text("".join(l for l in p.read_text().splitlines(True) if l.count("\x1f") < 4 or l.split("\x1f")[1] == "1"))
+    left = [f for f in w.shared() if " left " in f.name]
+    if not left: w.bad.append("no left file")
+    for f in left: os.utime(f, (time.time() - 100 * 86400,) * 2)
+def drive2(w): w.drive.rename(w.root / "old-drive"); w.drive.mkdir()
+macs("sync: another drive does not beat a newer change", *JOIN, lambda w: time.sleep(.1), write("b", "tasks.txt", "done\t-\tMilk\n"), write("b", "shortcuts.txt", "sig\tcopy NEWER\n"), drive2, ("a", "set up sync"), ("b", "set up sync"), *ROUND, files={"a": {"tasks.txt": "open\t-\tMilk\nopen\t-\tBread\n", "shortcuts.txt": "sig\tcopy old\n"}, "b": {}},
+    check=all_of(same("done\t-\tMilk", lacks=["Bread", "open\t-\tMilk"]), same("NEWER", lacks=["old"], f="shortcuts.txt")))
+FORGOT = {"NUDGEOS_TEST_PASSWORD": "a-word-i-know-now"}
+macs("sync: one Mac, off, and on again with another password", ("a", "set up sync", "@esc", "turn off sync"), lambda w: w.type("a", "set up sync", **FORGOT), files=AB, check=lambda w: None if "first Mac" in w.said["a"] else "stuck")
+macs("sync: forgot it while off, two Macs", *JOIN, ("b", "turn off sync"), lambda w: w.type("b", "set up sync", **FORGOT), lambda w: None if "new sync password" in w.said["b"] else w.bad.append("no way out told"), lambda w: w.type("b", "new sync password", **FORGOT), lambda w: w.type("a", "set up sync", **FORGOT), *ROUND, files=AB, check=same("Milk", "Bread"))
+macs("sync: what a Mac left long ago brings nothing back", *JOIN, ("b", "turn off sync"), write("a", "tasks.txt", "open\t-\tKeep\n"), ("a", "sync now"), aged, ("a", "sync now"), ("a", "sync now"), files={"a": {"tasks.txt": "open\t-\tKeep\nopen\t-\tMilk\n"}, "b": {}}, check=same("Keep", lacks=["Milk"], on="a"))
+macs("sync: going back does not double a finished task", ("a", "set up backup"), *JOIN, write("b", "tasks.txt", "done\t-\tMilk\n"), *ROUND, ("a", "turn off sync", "@esc", "restore", "@esc", "set up sync"), *ROUND, files={"a": MILK, "b": {}},
+    check=lambda w: None if w.read("a", "tasks.txt").count("Milk") == 1 == w.read("b", "tasks.txt").count("Milk") else "Milk is there twice")
+LONG = "".join(f"open\t-\tThing number {i}\n" for i in range(3000))
+def quick(w):
+    t = time.time(); w.type("b", "sync now"); w.took = time.time() - t
+macs("sync: long lists", *JOIN, quick, files={"a": {"tasks.txt": LONG}, "b": BREAD}, check=all_of(same("Thing number 2999", "Bread"), lambda w: None if w.took < 5 else f"took {w.took:.1f} s"))
+MANY = {"tasks.txt": "".join(f"open\t-\tThing {i}\n" for i in range(20))}
+for name, left in (("emptied", ""), ("cut off", "open\t-\tThing 0\nopen\t-\tThing 1\n")):
+    macs(f"sync: an {name} list is put back" if name[0] in "e" else f"sync: a {name} list is put back", *JOIN, write("a", "tasks.txt", left), ("a", "sync now"), lambda w: None if "so I put it back" in w.said["a"] else w.bad.append("did not say so"), *ROUND, files={"a": MANY, "b": BREAD},
+        check=all_of(same("Thing 0", "Thing 19", "Bread"), lambda w, left=left: None if w.read("a", "tasks.txt.before-sync") == left else "no copy of what was left"))
+macs("sync: a list cut in a line is not told to the others", *JOIN, write("a", "tasks.txt", "open\t-\tThing 0\nop"), *ROUND, write("a", "tasks.txt", "open\t-\tThing 0\n"), *ROUND, files={"a": MANY, "b": BREAD}, check=same("Thing 19", "Bread"))
+macs("sync: a day log emptied is put back", *JOIN, write("a", "days.txt", ""), *ROUND, files={"a": {"days.txt": "".join(f"2026-12-31\tnote\tNote {i}\n" for i in range(9))}, "b": BREAD}, check=same("Note 0", "Note 8", f="days.txt"))
+macs("sync: a Mac that joins replaces nothing", *JOIN, files={"a": {"shortcuts.txt": "sig\tcopy NEW\n", "settings.txt": "pet\tFox\n"}, "b": {"shortcuts.txt": "sig\tcopy old\nhi\tcopy Hi\n", "settings.txt": "pet\tCat\nwake word\tZiggy\n"}},
+    check=all_of(same("sig\tcopy NEW", "hi\tcopy Hi", lacks=["old"], f="shortcuts.txt"), same("pet\tFox", "wake word\tZiggy", lacks=["Cat"], f="settings.txt")))
+macs("sync: an old copy brings nothing back", *JOIN, ("a", "done with milk", "@esc", "sync now"), ("c", "set up sync"), *ROUND, files={**AB, "c": MILK}, check=same("done\t", lacks=["open\t-\tMilk"], on="abc"))
+macs("sync: restore changes nothing on the others", ("a", "set up backup"), *JOIN, write("b", "shortcuts.txt", "sig\tcopy V2\n"), ("b", "done with milk", "@esc", "sync now"), ("a", "sync now", "@esc", "restore", "@esc", "sync now"), ("b", "sync now"),
+    files={"a": {**MILK, "shortcuts.txt": "sig\tcopy V1\n"}, "b": BREAD}, check=all_of(same("sig\tcopy V2", lacks=["V1"], f="shortcuts.txt"), same("done\t", "Bread", lacks=["open\t-\tMilk"])))
+macs("sync: restore brings back what was removed", *(("a", "set up backup"), *JOIN), write("a", "tasks.txt", "open\t-\tBread\n"), ("a", "sync now"), ("b", "sync now"), ("a", "restore", "@esc", "sync now"), ("b", "sync now"), files=AB, check=same("Milk", "Bread"))
+MEDS = {"nudges.txt": "medicine\tat 540\ton\t5\tTake it\nmedicine\tat 1260\ton\t5\tTake it\n"}
+macs("sync: medicine twice a day stays twice", *JOIN, files={"a": MEDS, "b": {}}, check=same("medicine\tat 540\ton", "medicine\tat 1260\ton", f="nudges.txt"))
+macs("sync: pausing one of two leaves the other", *JOIN, write("b", "nudges.txt", MEDS["nudges.txt"].replace("540\ton", "540\toff")), *ROUND, files={"a": MEDS, "b": {}}, check=same("medicine\tat 540\toff", "medicine\tat 1260\ton", f="nudges.txt"))
+for n in (1, 2, 3): macs(f"sync: a list of {n}, emptied from outside, is put back", *JOIN, write("a", "tasks.txt", ""), *ROUND, files={"a": {"tasks.txt": "".join(f"open\t-\tThing {i}\n" for i in range(n))}, "b": {}}, check=same("Thing 0", f"Thing {n - 1}"))
+macs("sync: undo of the only task stays undone", *JOIN, ("a", "add a task, by mistake", "@esc", "sync now", "@esc", "undo", "@esc", "sync now"), ("b", "sync now"), check=same(lacks=["mistake"]))
+WORDS = ["one", "two", "three", "four", "five"]
+macs("sync: shortcuts I remove stay removed", *JOIN, ("a", *[x for k in WORDS[:4] for x in (f"remove shortcut {k}", "@esc")], "sync now"), ("b", "sync now"), files={"a": {"shortcuts.txt": "".join(f"{k}\tcopy {k}\n" for k in WORDS)}, "b": {}},
+    check=same("five\tcopy", lacks=["one\tcopy", "four\tcopy"], f="shortcuts.txt"))
+OLD3 = {"tasks.txt": "".join(f"open\t-\tOld {i}\n" for i in range(3))}
+macs("sync: going back fully, then sync again, loses nothing", ("a", "set up backup"), *JOIN, write("a", "tasks.txt", "".join(f"open\t-\tFresh {i}\n" for i in range(12))), *ROUND, ("a", "turn off sync", "@esc", "restore", "@esc", "set up sync"), *ROUND, files={"a": OLD3, "b": {}}, check=same("Old 0", "Old 2", "Fresh 0", "Fresh 11"))
+def older(w):
+    p = w.path("b", "shortcuts.txt"); p.write_text("sig\tcopy older\n"); os.utime(p, (time.time() - 60,) * 2)
+macs("sync: coming back does not beat what is newer", *JOIN, ("b", "turn off sync"), older, write("a", "shortcuts.txt", "sig\tcopy newer\n"), ("a", "sync now"), ("b", "set up sync"), *ROUND, files={"a": {"shortcuts.txt": "sig\tcopy first\n"}, "b": {}}, check=same("copy newer", lacks=["older"], f="shortcuts.txt"))
+macs("sync: the last change of a Mac that leaves arrives", *JOIN, ("a", "add a task, last one", "@esc", "sync now", "@esc", "turn off sync"), ("b", "sync now"), files=AB, check=same("ast one", on="b"))
+macs("sync: a new password reads first", *JOIN, ("b", "add a task, unread", "@esc", "sync now"), lambda w: w.type("a", "new sync password", "@esc", "sync now", NUDGEOS_TEST_PASSWORD="a-new-made-up-word"), files=AB, check=same("nread", on="a"))
+macs("sync: a Mac that left is not counted", *JOIN, ("b", "turn off sync"), ("a", "sync now"), files=AB, check=all_of(says("a", "This is the only Mac so far."), lambda w: None if len([f for f in w.shared() if " left " not in f.name]) == 1 else "it still counts", same("Milk", "Bread")))
+macs("sync: a copy the drive made is no Mac", *JOIN, lambda w: [(f.parent / (f.stem + " (1).nudgeossync")).write_bytes(f.read_bytes()) for f in w.shared()], ("a", "sync now"), files=AB, check=says("a", "In sync with 1 other Mac."))
+NEW = {"NUDGEOS_TEST_PASSWORD": "a-new-made-up-word"}
+macs("sync: a new password", *JOIN, lambda w: w.type("a", "new sync password", **NEW), ("b", "add a task, meanwhile", "@esc", "sync now"), lambda w: w.type("b", "set up sync", **NEW), ("a", "sync now"), files=AB, check=all_of(same("Milk", "Bread", "eanwhile"), says("a", "In sync with 1 other Mac.")))
+def twins(w):
+    # Both set up before the drive has shown one the file of the other.
+    w.type("a", "set up sync"); f = w.shared()[0]; f.rename(w.root / f.name); w.type("b", "set up sync"); (w.root / f.name).rename(f)
+macs("sync: two first Macs", twins, ("a", "sync now"), lambda w: setattr(w, "one", w.said["a"]), ("a", "set up sync"), ("b", "sync now"), files=AB, check=all_of(same("Milk", "Bread"), lambda w: None if "on one of them only" in w.one else w.one, says("b", "In sync with 1 other Mac.")))
+macs("sync: too long is said at once", ("a", "set up sync"), files={"a": {"tasks.txt": "".join(f"open\t-\tA very long thing {i} {'x' * 90}\n" for i in range(6000))}}, check=all_of(says("a", "too long"), lambda w: "says it is on" if "Sync is on" in w.said["a"] else None))
+macs("sync: together too long stays readable", *JOIN, ("a", "what's next?"), files={m: {"tasks.txt": "".join(f"open\t-\t{m} long thing {i} {'x' * 60}\n" for i in range(4000))} for m in "ab"}, check=lambda w: "the list is unreadable" if "could not read" in w.said["a"] else None if len(w.read("a", "tasks.txt")) < 600000 else "too long")
+macs("sync: by voice alone it is not turned off", *JOIN, ("a", "always on", "@esc", "@heard Jarvis, turn off sync", "@esc"), files=AB, check=same("sync\t/", f="settings.txt", on="a"))
+
 # ---- updates
 case("updates: no internet", "check for updates", see=["Looking for a new version"])
 case("updates: off and on", "turn off updates", "@esc", "turn on updates", see=["Automatic updates are off"], has={"settings.txt": "updates\ton"})
@@ -162,7 +348,7 @@ case("settings: Claude that is not there", "@set connect claude", "@set turn off
 case("settings: a broken settings file", "@settings 0 ~HOME/a.png", files={"settings.txt": b"\xff\xfe\x00\x01broken"}, check=lambda h, d, s: None if (h / "a.png").exists() else "no window")
 
 # ---- what's new
-case("news: walk through all, then none are new", *(["what's new", "@1"] + ["@1"] * 7 + ["@esc", "what's new"]), see=["Jarvis (beta)", "You have seen all of it"], has={"settings.txt": "news seen"})
+case("news: walk through all, then none are new", *(["what's new", "@1"] + ["@1"] * 8 + ["@esc", "what's new"]), see=["Jarvis (beta)", "You have seen all of it"], has={"settings.txt": "news seen"})
 case("news: skip", "@tap", "@2", "@esc", "@tap", files={"settings.txt": "asked models\tyes\n"}, see=["See what's new"], has={"settings.txt": "settings"})
 case("news: nothing is new to somebody new", "@first", "@esc", "@tap", never=["See what's new"])
 

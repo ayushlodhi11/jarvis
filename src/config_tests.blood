@@ -3,7 +3,7 @@ namespace nudgeos
 test "what is new is shown once" {
     assert unseen("").len() == NEWS.len() && unseen(all_seen()).len() == 0
     let s = with_seen("", 0)
-    assert s == "jarvis" && unseen(s).len() == NEWS.len() - 1 && with_seen(s, 0) == s && with_seen(s, 99) == s
+    assert s == NEWS[0][0] && unseen(s).len() == NEWS.len() - 1 && with_seen(s, 0) == s && with_seen(s, 99) == s
 }
 
 test "every new thing can be tried" {

@@ -1,0 +1,265 @@
+/// Several Macs, one list. Every Mac keeps a ledger: each line it knows, if it is there or gone, and when that changed.
+/// It writes only its own ledger into the drive and reads the others. For each line the newest change wins, so all
+/// Macs end up the same, in whatever order the drive brings the files. The Mac layer locks the ledger before it leaves.
+namespace nudgeos
+
+priv const CUT: str = "\u{1f}"
+/// A line that is gone is remembered this long, so a Mac that was away does not bring it back.
+pub const GONE_MS: i64 = 7776000000
+
+/// What travels. Not here: accounts, models, the backup folder and always listening, which belong to one Mac.
+pub const SYNCED: [str; 7] = ["tasks.txt", "days.txt", "nudges.txt", "shortcuts.txt", "phrases.txt", "habits.txt", "settings.txt"]
+
+pub const SYNCED_NAMES: str = "tasks.txt\ndays.txt\nnudges.txt\nshortcuts.txt\nphrases.txt\nhabits.txt\nsettings.txt"
+
+pub struct Item { at: i64, alive: bool, file: str, key: str, value: str }
+
+/// Of the settings only these are the same everywhere.
+priv fn is_shared(key: str) -> bool {
+    for k in ["nudge", "pet", "wake word"] { if key == k { return true } }
+    key.starts_with("pet name ") || key.starts_with("key ")
+}
+
+/// A line as key and value. An empty key: this line stays on this Mac.
+priv fn split_line(file: str, line: str) -> [str; 2] {
+    if line.trim().len() == 0 || line.contains(CUT) { return ["", ""] }
+    let p = line.split("\t")
+    // Tag, rule, on, last time, text. The rule is part of the name: medicine at 9 am and at 9 pm are two nudges. When it
+    // last came belongs to one Mac.
+    if file == "nudges.txt" { return if p.len() == 5 { ["${p[0]}\t${p[1]}\t${p[4]}", p[2].clone()] } else { ["", ""] } }
+    // Fitness is one line a day for each challenge, and a spark one a day. A new number replaces the old one.
+    if file == "days.txt" && p.len() == 3 && p[1] == "spark" { return ["${p[0]}\tspark", p[2].clone()] }
+    if file == "days.txt" && p.len() == 3 && p[1] == "fitness" {
+        let cut = p[2].find(": ") ?? 0
+        if cut > 0 { return ["${p[0]}\tfitness\t${p[2][0..cut]}", p[2][cut + 2..p[2].len()].clone()] }
+    }
+    if file != "settings.txt" && file != "shortcuts.txt" { return [line.clone(), ""] }
+    if p.len() != 2 || (file == "settings.txt" && !is_shared(p[0])) { return ["", ""] }
+    // "check" is a program nobody on this Mac allowed yet. For the others it is the same program.
+    let does = if file == "shortcuts.txt" && p[1].starts_with("check ") { "run ${p[1][6..p[1].len()]}" } else { p[1].clone() }
+    [p[0].clone(), does]
+}
+
+/// The ledger after a look at one file. Nothing changed: the same ledger.
+pub fn looked_at(items: Vec<Item>, file: str, text: str, now: i64) -> Vec<Item> {
+    let keys: Vec<str> = Vec.new()
+    let values: Vec<str> = Vec.new()
+    for line in text.split("\n") {
+        let p = split_line(file, line)
+        if p[0].len() == 0 { continue }
+        keys.push(p[0].clone())
+        values.push(p[1].clone())
+    }
+    let known: Vec<bool> = Vec.filled(keys.len(), false)
+    let out: Vec<Item> = Vec.new()
+    for it in items {
+        if it.file != file {
+            out.push(copy_of(it))
+            continue
+        }
+        let here = false
+        let value = it.value.clone()
+        for i in 0..keys.len() {
+            if keys[i] == it.key {
+                // Of two lines with one name the first counts, as everywhere in the app.
+                if !here { value = values[i].clone() }
+                here = true
+                known[i] = true
+            }
+        }
+        if here == it.alive && (!here || value == it.value) {
+            out.push(copy_of(it))
+        } else {
+            // Never older than what it replaces, also when this Mac's clock is behind.
+            out.push(Item { at: if now > it.at { now } else { it.at + 1 }, alive: here, file: file.clone(), key: it.key.clone(), value: value })
+        }
+    }
+    for i in 0..keys.len() {
+        if known[i] { continue }
+        // The same line twice is one line for the others.
+        let twice = false
+        for j in 0..i { if keys[j] == keys[i] { twice = true } }
+        if !twice { out.push(Item { at: now, alive: true, file: file.clone(), key: keys[i].clone(), value: values[i].clone() }) }
+    }
+    out
+}
+
+priv fn copy_of(it: Item) -> Item { Item { at: it.at, alive: it.alive, file: it.file.clone(), key: it.key.clone(), value: it.value.clone() } }
+
+/// True when b wins over a. Both Macs must decide the same, so an equal time is settled by what is in it.
+priv fn is_newer(b: Item, a: Item) -> bool {
+    if b.at != a.at { return b.at > a.at }
+    if b.alive != a.alive { return b.alive }
+    b.value > a.value
+}
+
+/// Both ledgers as one.
+pub fn joined_ledger(mine: Vec<Item>, theirs: Vec<Item>) -> Vec<Item> {
+    let out: Vec<Item> = Vec.new()
+    let used: Vec<bool> = Vec.filled(theirs.len(), false)
+    for m in mine {
+        let best = copy_of(m)
+        for i in 0..theirs.len() {
+            if theirs[i].key == m.key && theirs[i].file == m.file {
+                used[i] = true
+                if is_newer(theirs[i], best) { best = copy_of(theirs[i]) }
+            }
+        }
+        out.push(best)
+    }
+    for i in 0..theirs.len() { if !used[i] { out.push(copy_of(theirs[i])) } }
+    out
+}
+
+/// The file as the ledger wants it. Lines keep their order, new ones come at the end, and what is not shared stays.
+pub fn as_ledger(items: Vec<Item>, file: str, text: str, minute: i64) -> str {
+    let out = ""
+    let written: Vec<bool> = Vec.filled(items.len(), false)
+    for line in text.split("\n") {
+        if line.trim().len() == 0 { continue }
+        let p = split_line(file, line)
+        let keep = true
+        let now = line.clone()
+        if p[0].len() > 0 {
+            for i in 0..items.len() {
+                if items[i].file != file || items[i].key != p[0] { continue }
+                written[i] = true
+                keep = items[i].alive
+                if keep && items[i].value != p[1] { now = line_of(items[i], line, minute) }
+            }
+        }
+        if keep { out.push("${now}\n") }
+    }
+    for i in 0..items.len() { if items[i].file == file && items[i].alive && !written[i] { out.push("${line_of(items[i], "", minute)}\n") } }
+    out
+}
+
+/// A program from another Mac asks once before it runs here.
+priv fn line_of(it: Item, old: str, minute: i64) -> str {
+    if it.file == "nudges.txt" {
+        let k = it.key.split("\t")
+        let was = old.split("\t")
+        return "${k[0]}\t${k[1]}\t${it.value}\t${if was.len() == 5 { was[3].clone() } else { "${minute}" }}\t${k[2]}"
+    }
+    if it.file == "days.txt" && it.value.len() > 0 { return "${it.key}${if it.key.ends_with("\tspark") { "\t" } else { ": " }}${it.value}" }
+    if it.file == "shortcuts.txt" { return asked_again("${it.key}\t${it.value}").trim().clone() }
+    if it.file == "settings.txt" { "${it.key}\t${it.value}" } else { it.key.clone() }
+}
+
+/// Only these files, only whole lines: a damaged ledger brings nothing in. None when it is no ledger.
+pub fn read_ledger(text: str) -> Option<Vec<Item>> {
+    let lines = text.split("\n")
+    if lines[0] != "NudgeOS sync 1" { return .None }
+    let out: Vec<Item> = Vec.new()
+    for i in 1..lines.len() {
+        let p = lines[i].split(CUT)
+        if p.len() != 5 || p[3].len() == 0 || !is_synced(p[2]) || (p[2] == "settings.txt" && !is_shared(p[3])) || (p[2] == "nudges.txt" && p[3].split("\t").len() != 3) { continue }
+        let at = big_number(p[0])
+        if at < 1 { continue }
+        out.push(Item { at: at, alive: p[1] == "1", file: p[2].clone(), key: p[3].clone(), value: p[4].clone() })
+    }
+    .Some(out)
+}
+
+pub fn ledger_text(items: Vec<Item>, now: i64) -> str {
+    let out = "NudgeOS sync 1\n"
+    for it in items { if it.alive || it.at + GONE_MS > now { out.push("${it.at}${CUT}${if it.alive { "1" } else { "0" }}${CUT}${it.file}${CUT}${it.key}${CUT}${it.value}\n") } }
+    out
+}
+
+priv fn is_synced(file: str) -> bool {
+    for f in SYNCED { if f == file { return true } }
+    false
+}
+
+priv fn big_number(s: str) -> i64 {
+    let n: i64 = 0
+    if s.len() == 0 || s.len() > 15 { return 0 }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return 0 }
+        n = n * 10 + (c.to_i64() - 48)
+    }
+    n
+}
+
+/// At the first look nobody knows how old a line is. So it adds what the others lack, and never replaces or brings back.
+pub const OLDEST: i64 = 1
+
+/// True when most of a file went away at once, or all of it, and it was not this app that wrote it: it was damaged.
+pub fn has_shrunk(items: Vec<Item>, file: str, text: str) -> bool {
+    // Old habits leave by themselves, many at a time.
+    if file == "habits.txt" { return false }
+    let before: u64 = 0
+    for it in items { if it.file == file && it.alive { before += 1 } }
+    let after: u64 = 0
+    for line in text.split("\n") { if split_line(file, line)[0].len() > 0 { after += 1 } }
+    (after == 0 && before > 0) || (before >= after + 4 && after * 2 < before)
+}
+
+/// After going all the way back to a backup: its lines count as new, so the others do not take them away again. Shortcuts
+/// and settings count as old, so nothing newer on the others is replaced.
+/// A task that is open again is not finished as well: was is the ledger from before.
+pub fn from_backup(files: Vec<[str; 2]>, was: Vec<Item>, now: i64) -> Vec<Item> {
+    let out: Vec<Item> = Vec.new()
+    for f in files {
+        let keyed = f[0] == "settings.txt" || f[0] == "shortcuts.txt" || f[0] == "nudges.txt"
+        out = looked_at(out, f[0], f[1], if keyed { OLDEST } else { now })
+    }
+    for it in was {
+        if it.file != "tasks.txt" || !it.alive || !it.key.starts_with("done\t") { continue }
+        let open = "open${it.key[4..it.key.len()]}"
+        let again = false
+        let there = false
+        for o in out {
+            if o.file == it.file && o.key == open { again = true }
+            if o.file == it.file && o.key == it.key { there = true }
+        }
+        if again && !there { out.push(Item { at: now, alive: false, file: it.file.clone(), key: it.key.clone(), value: it.value.clone() }) }
+    }
+    out
+}
+
+/// The first Mac: lines nobody knows the age of count as new. The others keep their time, so a newer change still wins.
+pub fn as_new(items: Vec<Item>, now: i64) -> Vec<Item> {
+    let out: Vec<Item> = Vec.new()
+    for it in items {
+        let c = copy_of(it)
+        if c.alive && c.at == OLDEST { c.at = now }
+        out.push(c)
+    }
+    out
+}
+
+/// A backup put into what is here: only what is missing comes back, and nothing here changes.
+pub fn added_back(file: str, here: str, saved: str) -> str {
+    let known: Vec<str> = Vec.new()
+    for line in here.split("\n") { if line.len() > 0 { known.push(name_in(file, line)) } }
+    let out = here.clone()
+    if out.len() > 0 && !out.ends_with("\n") { out.push("\n") }
+    for line in saved.split("\n") {
+        if line.trim().len() == 0 { continue }
+        let name = name_in(file, line)
+        if known.contains(name) { continue }
+        known.push(name)
+        out.push("${line}\n")
+    }
+    out
+}
+
+priv fn name_in(file: str, line: str) -> str {
+    let p = line.split("\t")
+    // A task that is done by now does not come back open.
+    if file == "tasks.txt" && p.len() == 3 { return p[2].clone() }
+    if file == "settings.txt" || file == "shortcuts.txt" { return p[0].clone() }
+    let k = split_line(file, line)
+    if k[0].len() > 0 { k[0].clone() } else { line.clone() }
+}
+
+/// How long ago, for "its last change".
+pub fn ago(minutes: u64) -> str {
+    if minutes < 2 { return "just now" }
+    if minutes < 120 { return "${minutes} minutes ago" }
+    if minutes < 2880 { return "${minutes / 60} hours ago" }
+    "${minutes / 1440} days ago"
+}

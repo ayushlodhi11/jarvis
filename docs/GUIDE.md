@@ -407,6 +407,40 @@ In the everyday backup: tasks, days, health nudges, shortcuts, settings, learned
 
 **On a new Mac:** install NudgeOS, say "restore", then "restore private", then "set up backup".
 
+### Sync: the same on every Mac
+
+1. On the first Mac say **"set up sync"**, pick your drive and choose a password. If this Mac has a backup, sync takes the backup's password.
+2. Wait until your drive has loaded, about a minute. On every other Mac say **"set up sync"**, pick **the same drive** and type **the same password**.
+
+macOS then asks once: *"NudgeOS" would like to find devices on your local network.* Press **Allow** on each Mac.
+
+- **On the same network** a change shows on the other Macs in about a second. They talk directly, with no server.
+- **Elsewhere, or without Allow,** it goes through your drive, mostly in under a minute.
+- It also works after being offline.
+
+| Say | Does |
+|---|---|
+| "sync" | how it is going, and everything you can do |
+| "sync now" | looks right away |
+| "new sync password" | also when you forgot it, with sync on or off; then "set up sync" on the others |
+| "turn off sync" | stops it on this Mac; everything stays |
+
+**The same everywhere:** tasks, my day, health nudges and when you did them, your own shortcuts, learned phrases, your pet, the wake word and the keys.
+**Stays on one Mac:** Private, recordings, your accounts list, models and AI, always listening, the backup folder.
+
+- A Mac that joins adds its things. Where both have the same shortcut or setting, the first Mac's stays.
+- Two reminders with different times stay two, also when both came from different Macs. Remove the one you do not want.
+- Changed on two Macs while apart? The newest wins. If the **same task** was changed on both, you see it twice: remove one.
+- If most of a list is suddenly gone on one Mac, sync puts it back instead of removing it everywhere.
+- If sync stops for ten minutes, it tells you, once a day.
+- A line removed more than 90 days ago can come back from a Mac that was off that long.
+- A shortcut that **runs a program** asks you once on each Mac before it runs there.
+- The files in the drive are locked on your Mac first, with the same lock as the backup. The drive's company cannot read them.
+- "restore" with sync on only puts back what is missing. To go back fully, turn sync off first.
+- On the network, both Macs prove the password before anything is sent. Others get none of your things and cannot add any. They can see that a NudgeOS is there and your Mac's network name, as with AirDrop or shared printers, and when and how much two of them send.
+- Removed something by hand in a file and it came back? Remove it in the menu instead: a list that suddenly shrinks counts as damaged.
+- To have Private on another Mac, use "back up private" and "restore private".
+
 ---
 
 ## 3. Test every feature
@@ -535,6 +569,17 @@ Do this, and you should see that. Use made-up details.
 | 36 | Say "back up private" | your finger, a second password, then "Private is backed up" |
 | 37 | Delete one thing from Private, say "restore private" | it is back |
 
+### Sync, with two Macs
+
+| # | Do this | You should see |
+|---|---|---|
+| 38 | Say "set up sync" on both: same drive, same password | on the second: "In sync with 1 other Mac." |
+| 39 | On the same Wi-Fi, add a task on one, look on the other | it is there in about a second |
+| 39b | The same with Wi-Fi off on one, then on again | it is there within a minute or so |
+| 40 | Say "done with" it on the other | done on both |
+| 41 | Turn off Wi-Fi on one, add a task on each, turn it on again | both tasks on both Macs |
+| 42 | "set up sync" with a wrong password | "That is not the password your other Mac uses", nothing changed, and how to go on if you forgot it |
+
 ### For developers
 
 ```bash
@@ -571,12 +616,14 @@ All in `~/Library/Application Support/NudgeOS`:
 | `habits.txt` | when you pressed Done, for the last 30 days |
 | `phrases.txt` | phrases it learned from your picks |
 | `private.bin` | Private, encrypted |
+| `sync.txt` | what changed when, if sync is on |
+| `….before-sync` | a list as it was before sync changed much in it |
 | `models/` | the local writing model |
 | `signing/` | the certificate from `sign-local.sh` |
 
 The speech model is in `~/Library/Application Support/hex/models`, shared with [Hex](https://github.com/anomalyco/hex) if you use it.
 
-**To remove NudgeOS:** quit it from its menu bar icon, delete the app and that folder, and delete "NudgeOS Private" and "NudgeOS Backup" in Keychain Access. This also deletes what you saved in Private.
+**To remove NudgeOS:** quit it from its menu bar icon, delete the app and that folder, and delete "NudgeOS Private", "NudgeOS Backup" and "NudgeOS Sync" in Keychain Access. This also deletes what you saved in Private.
 
 ---
 

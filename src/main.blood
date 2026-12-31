@@ -60,6 +60,36 @@ extern service Mac {
     /// The drives on this Mac that upload by themselves. One a line: name, account, folder.
     fn clouds(mut out: [u8]) -> u64 = "nos_clouds"
     fn make_folder(path: [u8]) -> u64 = "nos_make_folder"
+    /// Milliseconds since 1970, to know which of two changes is newer.
+    fn clock_ms() -> i64 = "nos_clock_ms"
+    /// Joins the Macs in that folder, or is the first: 0 joined, 1 cancelled, 2 could not, 3 wrong password, 4 first
+    /// with a new password, 5 first with the password of this Mac's backup.
+    /// With anew 1 this Mac starts over with a new password. 6: the drive did not answer.
+    fn sync_join(folder: [u8], anew: u64) -> u64 = "nos_sync_join"
+    /// Writes this Mac's ledger when it changed, and reads the others. In the background.
+    fn sync(folder: [u8], text: [u8]) = "nos_sync"
+    /// 0 nothing new, 1 done, 2 no folder, 3 could not write, 4 no password. Then how many Macs, and how many cannot be opened.
+    fn sync_state(mut macs: u64, mut shut: u64) -> u64 = "nos_sync_state"
+    /// The next ledger that changed. False when there is none.
+    fn sync_take(mut out: [u8], mut size: u64) -> u64 = "nos_sync_take"
+    /// Forgets the password. This Mac's file stays for the others, marked as left.
+    fn sync_forget(folder: [u8]) = "nos_sync_forget"
+    fn sync_fresh() = "nos_sync_fresh"
+    /// Talks to the other Macs on this network directly, with the sync password. 0 stops it.
+    fn live(on: u64) = "nos_live"
+    fn live_send(text: [u8]) = "nos_live_send"
+    /// How many Macs got the last change directly.
+    fn live_macs() -> u64 = "nos_live_macs"
+    /// 1 once after another Mac sent something directly.
+    fn came() -> u64 = "nos_came"
+    /// 1 when this app itself wrote exactly this into that file, since it started.
+    fn wrote(path: [u8], text: [u8]) -> u64 = "nos_wrote"
+    /// When a file was last changed, in milliseconds since 1970.
+    fn changed_ms(path: [u8]) -> i64 = "nos_changed_ms"
+    /// Another number when one of these files was written.
+    fn stamp(folder: [u8], names: [u8]) -> u64 = "nos_stamp"
+    /// Minutes since another Mac last wrote.
+    fn sync_age() -> u64 = "nos_sync_age"
     fn open_thing(what: [u8]) -> u64 = "nos_open_thing"
     fn shown(mut out: [u8]) -> u64 = "nos_shown"
     fn snapshot(path: [u8]) -> u64 = "nos_snapshot"
@@ -249,6 +279,18 @@ priv struct App {
     trying_speech: bool = false
     /// When the daily backup last tried.
     backup_tried_ms: u64 = 0
+    /// Sync: the last look, and how it went.
+    sync_ms: u64 = 0
+    sync_went: u64 = 0
+    sync_macs: u64 = 0
+    sync_shut: u64 = 0
+    sync_asked: bool = false
+    stamp_ms: u64 = 0
+    stamp: u64 = 0
+    sync_bad_ms: u64 = 0
+    sync_note: str = ""
+    /// 5 or 6 while what the others wrote cannot go in here.
+    sync_stuck: u64 = 0
     report: str = ""
     facts: str = ""
     nudge_checked_ms: u64 = 0
@@ -1169,23 +1211,353 @@ priv fn backup_words(a: App, r: u64) -> str needs { Mac } {
     "I could not write the backup to\n${folder}"
 }
 
+// ---- sync: the same things on every Mac
+
+/// Between two looks.
+priv const SYNC_MS: u64 = 15000
+
+/// This Mac's ledger, with everything that changed since the last look. None when a file cannot be read: then nothing
+/// is told to the others, or its missing lines would count as removed.
+priv fn my_ledger(mut a: App) -> Option<Vec<Item>> needs { Mac } {
+    let items: Vec<Item> = Vec.new()
+    let first = true
+    match read_ledger(load(path_of(a, "sync.txt")) ?? "?") {
+        .Some(l) => {
+            items = l
+            first = false
+        }
+        .None => ()
+    }
+    for name in SYNCED {
+        let text = match load(path_of(a, name)) {
+            .Some(t) => t
+            .None => return .None
+        }
+        if !can_read(name, text) { return .None }
+        let p = std.bytes.of_str(path_of(a, name))
+        let lost = Mac.has_file(p.view_of()) == 0
+        let t = std.bytes.of_str(text)
+        if lost || (Mac.wrote(p.view_of(), t.view_of()) == 0 && has_shrunk(items, name, text)) {
+            let whole = as_ledger(items, name, text, Mac.minute())
+            if whole != text {
+                if !save(path_of(a, "${name}.before-sync"), text) || !save(path_of(a, name), whole) { return .None }
+                a.sync_note = "Most of ${name} was suddenly gone on this Mac, so I put it back. What was left is in ${name}.before-sync.\nIf you removed it yourself, remove it in my menu instead."
+                text = whole
+            }
+            if lost && text.len() == 0 { continue }
+        }
+        // The time of the file, not of this look: what was changed while sync was off is as old as it is.
+        items = looked_at(items, name, text, if first { OLDEST } else { Mac.changed_ms(p.view_of()) })
+    }
+    .Some(items)
+}
+
+/// A newer NudgeOS may write something this one cannot read.
+priv fn can_read(name: str, text: str) -> bool {
+    if name == "tasks.txt" { return read_tasks(text).is_some() }
+    if name == "nudges.txt" { return read_nudges(text).is_some() }
+    true
+}
+
+priv fn sync_start(mut a: App) needs { Mac } {
+    a.sync_ms = Mac.now_ms()
+    a.sync_went = if a.sync_went > 4 { 0 } else { a.sync_went }
+    let folder = setting(settings(a), "sync")
+    if folder.len() == 0 { return }
+    Mac.live(1)
+    match my_ledger(mut a) {
+        .None => { a.sync_went = 5 }
+        .Some(items) => {
+            let text = ledger_text(items, Mac.clock_ms())
+            let kept = save(path_of(a, "sync.txt"), text)
+            // Not written down here, so not told to the others either.
+            if !kept || text.len() > FILE_MAX / 2 {
+                a.sync_went = if kept { 6 } else { 5 }
+                return
+            }
+            let f = std.bytes.of_str(folder)
+            let t = std.bytes.of_str(text)
+            Mac.live_send(t.view_of())
+            Mac.sync(f.view_of(), t.view_of())
+        }
+    }
+}
+
+/// Takes in what the other Macs wrote. True when a look has ended.
+priv fn sync_end(mut a: App) -> bool needs { Mac } {
+    let macs: u64 = 0
+    let shut: u64 = 0
+    let r = Mac.sync_state(mut macs, mut shut)
+    if r == 0 { return false }
+    a.sync_went = r
+    a.sync_macs = macs
+    a.sync_shut = shut
+    if r == 1 { take_all(mut a) }
+    true
+}
+
+priv fn take_all(mut a: App) needs { Mac } {
+    let items: Vec<Item> = Vec.new()
+    let some = false
+    while true {
+        let buf: Vec<u8> = Vec.filled(FILE_MAX, 0u8)
+        let n: u64 = 0
+        if Mac.sync_take(mut buf.items.slice_mut(0, FILE_MAX), mut n) == 0 { break }
+        let text = std.text.from_utf8_slice(buf.view_of()[0..n]) catch { std.Malformed { .. } => continue }
+        match read_ledger(text) {
+            .Some(theirs) => {
+                items = joined_ledger(items, theirs)
+                some = true
+            }
+            .None => ()
+        }
+    }
+    if some { take_in(mut a, items) }
+}
+
+priv fn take_in(mut a: App, theirs: Vec<Item>) needs { Mac } {
+    merge_in(mut a, theirs)
+    a.sync_stuck = if a.sync_went > 4 { a.sync_went } else { 0 }
+    // What did not go in is read again at the next look. What did is passed on at once.
+    if a.sync_went != 1 { Mac.sync_fresh() } else { sync_start(mut a) }
+}
+
+priv fn merge_in(mut a: App, theirs: Vec<Item>) needs { Mac } {
+    // Looked at again first: something may have changed here while the drive was read.
+    match my_ledger(mut a) {
+        .None => { a.sync_went = 5 }
+        .Some(mine) => {
+            let items = joined_ledger(mine, theirs)
+            let pet = pet_kind(a)
+            let set_before = settings(a)
+            for name in SYNCED {
+                let path = path_of(a, name)
+                let old = load(path) ?? ""
+                let new = as_ledger(items, name, old, Mac.minute())
+                if new == old { continue }
+                if new.len() > FILE_MAX / 2 {
+                    a.sync_went = 6
+                    return
+                }
+                // When the others removed several lines, what was here stays beside it.
+                if new.split("\n").len() + 1 < old.split("\n").len() { let _ = save("${path}.before-sync", old) }
+                if !can_read(name, new) || !save(path, new) {
+                    a.sync_went = 5
+                    return
+                }
+            }
+            if !save(path_of(a, "sync.txt"), ledger_text(items, Mac.clock_ms())) { a.sync_went = 5 }
+            if pet_kind(a) != pet { wake_pet(a) }
+            for i in 0..KEYS.len() {
+                let k = keys_of(settings(a), i)
+                if key_text(k) == key_text(keys_of(set_before, i)) { continue }
+                let l = std.bytes.of_str(k.letter)
+                let _ = Mac.hotkey(i, k.mods.to_u64(), l.view_of())
+            }
+        }
+    }
+}
+
+/// Between two looks at this Mac's own files, so that a change goes out at once.
+priv const STAMP_MS: u64 = 300
+
+priv fn maybe_live(mut a: App) needs { Mac } {
+    let now = Mac.now_ms()
+    if a.sync_ms == 0 || now < a.stamp_ms + STAMP_MS { return }
+    a.stamp_ms = now
+    let folder = std.bytes.of_str(a.home)
+    let names = std.bytes.of_str(SYNCED_NAMES)
+    let s = Mac.stamp(folder.view_of(), names.view_of())
+    if s != a.stamp {
+        a.stamp = s
+        sync_start(mut a)
+    }
+    // A menu that is open does not change under the hand.
+    if (a.s.phase == Phase.Idle || a.s.phase == Phase.Showing) && Mac.came() == 1 {
+        // How the drive is doing is told by the drive.
+        let went = a.sync_went
+        a.sync_went = 1
+        take_all(mut a)
+        if a.sync_went == 1 { a.sync_went = went }
+    }
+}
+
+priv fn maybe_sync(mut a: App) needs { Mac } {
+    maybe_live(mut a)
+    if a.sync_asked && a.s.phase != Phase.Listening && a.s.phase != Phase.Thinking && a.s.phase != Phase.Working {
+        if sync_end(mut a) {
+            a.sync_asked = false
+            say("${a.sync_note}${if a.sync_note.len() > 0 { "\n" } else { "" }}${sync_words(a)}", false)
+            a.sync_note = ""
+            time_to_read(mut a.s, 160)
+        } else if Mac.now_ms() > a.sync_ms + SYNC_MS {
+            // That look was for the folder from before.
+            sync_start(mut a)
+        }
+        return
+    }
+    if a.s.phase != Phase.Idle { return }
+    let _ = sync_end(mut a)
+    if Mac.now_ms() > a.sync_ms + SYNC_MS { sync_start(mut a) }
+    sync_tell(mut a)
+}
+
+/// How long sync may fail before I say so. A drive needs a while after a restart.
+priv const SYNC_PATIENCE_MS: u64 = 600000
+
+/// Nobody asks a sync that stopped, so it speaks up itself, once a day.
+priv fn sync_tell(mut a: App) needs { Mac } {
+    let bad = a.sync_went > 1 || a.sync_shut > 0 || a.sync_stuck > 0
+    if setting(settings_if(a, bad), "sync").len() == 0 { bad = false }
+    if !bad { a.sync_bad_ms = 0 } else if a.sync_bad_ms == 0 { a.sync_bad_ms = Mac.now_ms() }
+    let news = a.sync_note.clone()
+    if bad && news.len() == 0 && Mac.now_ms() > a.sync_bad_ms + SYNC_PATIENCE_MS && setting(settings(a), "sync told") != iso_day(Mac.today()) { news = "Sync has stopped.\n${sync_words(a)}" }
+    if news.len() == 0 || Mac.there() != 1 { return }
+    if !may_interrupt(mut a.s, Mac.now_ms()) { return }
+    if a.sync_note.len() == 0 { let _ = set(a, "sync told", iso_day(Mac.today())) }
+    a.sync_note = ""
+    say(news, false)
+    time_to_read(mut a.s, 260)
+}
+
+/// The file is read only when there is something to say: this runs all the time.
+priv fn settings_if(a: App, wanted: bool) -> str needs { Mac } { if wanted { settings(a) } else { "" } }
+
+priv fn sync_words(a: App) -> str needs { Mac } {
+    let folder = setting(settings(a), "sync")
+    if folder.len() == 0 { return "Sync is off. Say \"set up sync\" on each of your Macs." }
+    if a.sync_went == 2 { return "I can't find the shared folder:\n${folder}\nIs the drive's app running? To pick another, say \"set up sync\"." }
+    if a.sync_went == 3 { return "I could not write to\n${folder}" }
+    if a.sync_went == 4 { return "I can't get the sync password from the Keychain. Say \"set up sync\"." }
+    if a.sync_went == 5 || a.sync_stuck == 5 { return "I could not read or write one of my files, so I left it as it is. If a Mac has a newer NudgeOS, say \"check for updates\"." }
+    if a.sync_went == 6 || a.sync_stuck == 6 { return "Your lists are too long to sync." }
+    if a.sync_shut > 0 { return "${if a.sync_shut == 1 { "One Mac" } else { "${a.sync_shut} Macs" }} in that folder I can't open: another password, or set up at the same moment. Say \"set up sync\" on one of them only, and type the password of the other." }
+    if a.sync_macs == 0 { return "This is the only Mac so far.\nOn the other one, say \"set up sync\", pick the same drive and type the same password." }
+    "In sync with ${if a.sync_macs == 1 { "1 other Mac" } else { "${a.sync_macs} other Macs" }}.${if Mac.live_macs() > 0 { " Live: changes show at once." } else { " Last change there: ${ago(Mac.sync_age())}." }}"
+}
+
+priv fn sync_now(mut a: App) needs { Mac } {
+    if setting(settings(a), "sync").len() == 0 {
+        say(sync_words(a), false)
+        return
+    }
+    say("Looking at your other Macs…", false)
+    a.sync_went = 0
+    a.sync_asked = true
+    sync_start(mut a)
+    // It never got to look.
+    if a.sync_went != 0 {
+        a.sync_asked = false
+        say(sync_words(a), false)
+    }
+}
+
+priv fn sync_set(mut a: App, folder: str, anew: bool) needs { Mac } {
+    if folder.len() == 0 || folder.contains("\n") || folder.contains("\t") {
+        say("Nothing changed.", false)
+        return
+    }
+    let f = std.bytes.of_str(folder)
+    let r = Mac.sync_join(f.view_of(), if anew { 1 } else { 0 })
+    if r == 6 {
+        say("The drive is still loading the files of your other Mac. Try again in a minute.", false)
+        return
+    }
+    if r == 3 {
+        say("That is not the password your other Mac uses. Nothing changed.\nForgot it? Say \"new sync password\".", false)
+        return
+    }
+    if r == 1 || r == 2 {
+        say(if r == 1 { "Nothing changed." } else { "I could not set that up." }, false)
+        return
+    }
+    let was_on = setting(settings(a), "sync").len() > 0
+    if !set(a, "sync", folder) {
+        say("I could not save that.", false)
+        return
+    }
+    if r == 0 {
+        sync_now(mut a)
+        return
+    }
+    // The first Mac: what is here counts as new, so a Mac that joins with older things does not replace it.
+    if !was_on {
+        match my_ledger(mut a) {
+            .Some(l) => {
+                let _ = save(path_of(a, "sync.txt"), ledger_text(as_new(l, Mac.clock_ms()), Mac.clock_ms()))
+            }
+            .None => ()
+        }
+    }
+    a.sync_went = 0
+    sync_start(mut a)
+    if a.sync_went != 0 {
+        say(sync_words(a), false)
+        return
+    }
+    if anew {
+        say("This Mac has the new password. On your other Macs say \"set up sync\", pick the same drive and type it.", false)
+        time_to_read(mut a.s, 260)
+        return
+    }
+    say("Sync is on. This is the first Mac. ${if r == 5 { "The password is the one of your backup." } else { "" }}\nOn your other Mac: say \"set up sync\", pick the same drive, type the same password.", false)
+    time_to_read(mut a.s, 260)
+}
+
+priv fn sync_state(mut a: App) needs { Mac } {
+    let on = setting(settings(a), "sync").len() > 0
+    a.rows = if on { [MenuRow { name: "Sync now", run: "sync now" }, MenuRow { name: "Use another drive", run: "set up sync" }, MenuRow { name: "New password", hint: "also when you forgot it", run: "new sync password" }, MenuRow { name: "Turn off sync", hint: "your things stay on each Mac", run: "turn off sync" }] } else { [MenuRow { name: "Set up sync", hint: "Google Drive, iCloud Drive or a shared folder", run: "set up sync" }] }
+    a.typed = ""
+    put_menu(a, sync_words(a), "", 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+priv fn sync(mut a: App, how: str) needs { Mac } {
+    if how == "set" {
+        drives(mut a, "Where do your Macs meet? Pick the same drive on each. Private stays on this Mac.", "=syncat")
+    } else if how == "now" {
+        sync_now(mut a)
+    } else if how == "new" {
+        let folder = setting(settings(a), "sync")
+        // With sync off this is the way back in for a password that is forgotten.
+        if folder.len() == 0 { drives(mut a, "Where do your Macs meet? Then choose a new password.", "=syncnew") } else { sync_set(mut a, folder, true) }
+    } else if how == "off" {
+        let f = std.bytes.of_str(setting(settings(a), "sync"))
+        Mac.sync_forget(f.view_of())
+        a.sync_asked = false
+        say(if set(a, "sync", "") { "Sync is off. Everything stays on this Mac, and the others go on without it." } else { "I could not save that." }, false)
+    } else {
+        sync_state(mut a)
+    }
+}
+
 /// Drives that upload by themselves come first: a backup on this Mac alone is lost with it.
-priv fn backup_where(mut a: App) needs { Mac } {
+priv fn drives(mut a: App, title: str, run: str) needs { Mac } {
     let rows: Vec<MenuRow> = Vec.new()
     for line in clouds().split("\n") {
         let p = line.split("\t")
-        if p.len() == 3 { rows.push(MenuRow { name: p[0].clone(), hint: p[1].clone(), run: "=cloud ${p[2]}" }) }
+        if p.len() == 3 { rows.push(MenuRow { name: p[0].clone(), hint: p[1].clone(), run: "${run} ${p[2]}" }) }
     }
     if rows.len() == 0 {
-        backup_set(mut a, picked(0))
+        a.typed = ""
+        drive_picked(mut a, run)
         return
     }
-    rows.push(MenuRow { name: "Another folder", hint: "only safe if it is on another disk", run: "=cloud" })
+    rows.push(MenuRow { name: "Another folder", hint: if run == "=cloud" { "only safe if it is on another disk" } else { "one that both Macs can open" }, run: run.clone() })
     rows.push(MenuRow { name: "Don't", hint: "Esc", run: "=no" })
     a.rows = rows
     a.typed = ""
-    put_menu(a, "Where should the locked backup go? A drive keeps it safe if this Mac is lost.", "", 1)
+    put_menu(a, title, "", 1)
     menu_opened(mut a.s, Mac.now_ms())
+}
+
+/// "=cloud /folder" is for the backup, "=syncat /folder" for sync, "=syncnew /folder" for sync with a new password. Without a folder the person picks one.
+priv fn drive_picked(mut a: App, run: str) needs { Mac } {
+    let cut = run.find(" ") ?? run.len()
+    let folder = if cut < run.len() { run[cut + 1..run.len()].clone() } else { "" }
+    let made = std.bytes.of_str(folder)
+    if folder.len() == 0 || Mac.make_folder(made.view_of()) != 0 { folder = picked(0) }
+    if run.starts_with("=cloud") { backup_set(mut a, folder) } else { sync_set(mut a, folder, run.starts_with("=syncnew")) }
 }
 
 priv fn clouds() -> str needs { Mac } {
@@ -1278,19 +1650,27 @@ priv fn restore(mut a: App) needs { Mac } {
                 }
             }
             let ok = true
+            // With several Macs, going back would undo what was done on the others.
+            let synced = setting(settings(a), "sync").len() > 0
             for i in 0..parts.len() {
                 // This Mac keeps its own backup folder.
                 // So does who hears and who answers. A program out of a file is asked about before it runs.
                 let t = if KEPT[i] == "settings.txt" {
                     let all = with_setting(with_setting(parts[i], "backup", folder), "backed up", last)
-                    for key in ["always", "writer", "ask", "writer model", "speech model"] { all = with_setting(all, key, setting(settings(a), key)) }
+                    for key in ["sync", "always", "writer", "ask", "writer model", "speech model"] { all = with_setting(all, key, setting(settings(a), key)) }
                     all
                 } else if KEPT[i] == "shortcuts.txt" { asked_again(parts[i]) } else { parts[i].clone() }
+                if synced { t = added_back(KEPT[i], load(path_of(a, KEPT[i])) ?? "", t) }
                 if !save(path_of(a, KEPT[i]), t) { ok = false }
+            }
+            if !synced {
+                let back: Vec<[str; 2]> = Vec.new()
+                for name in SYNCED { back.push([name.clone(), load(path_of(a, name)) ?? ""]) }
+                let _ = save(path_of(a, "sync.txt"), ledger_text(from_backup(back, read_ledger(load(path_of(a, "sync.txt")) ?? "?") ?? Vec.new(), Mac.clock_ms()), Mac.clock_ms()))
             }
             // An undo from before would undo the wrong thing now.
             a.steps = Vec.new()
-            say(if ok { "Restored: tasks, my day, settings, shortcuts, learned words and accounts.\nRestart me from the menu bar icon to use your own shortcuts.\nWhat was here is kept beside them, ending in .before-restore." } else { "Some files could not be written. The old ones end in .before-restore." }, false)
+            say(if ok && synced { "Put back what was missing. What is here stayed, because your other Macs have it too.\nTo go back fully, turn sync off first." } else if ok { "Restored: tasks, my day, settings, shortcuts, learned words and accounts.\nRestart me from the menu bar icon to use your own shortcuts.\nWhat was here is kept beside them, ending in .before-restore." } else { "Some files could not be written. The old ones end in .before-restore." }, false)
             time_to_read(mut a.s, 260)
         }
     }
@@ -2121,6 +2501,7 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
     let windows = match ask {
         .Private(_) => true
         .Backup(_) => true
+        .Sync(_) => true
         .Code(_) => true
         _ => false
     }
@@ -2138,9 +2519,10 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
         .Day(when) => open_day(mut a, when)
         .Keep(kind, words) => keep(mut a, kind, words)
         .Update(how) => set_updates(mut a, how)
+        .Sync(how) => sync(mut a, how)
         .Backup(how) => {
             if how == "set" {
-                backup_where(mut a)
+                drives(mut a, "Where should the locked backup go? A drive keeps it safe if this Mac is lost.", "=cloud")
             } else if how == "now" {
                 say(backup_words(a, backup_now(a)), false)
             } else if how == "off" {
@@ -2273,6 +2655,9 @@ priv fn page_text(a: App) -> str needs { Mac } {
         out.push(cell(0, ["button", "Stop the backup", "Turn off", "", "turn off backup"]))
     }
     out.push(cell(0, ["button", "Get a backup back", "Restore", "", "=box restore"]))
+    let shared = setting(known, "sync").len() > 0
+    out.push(cell(0, ["head", "Several Macs"]))
+    out.push(cell(0, ["button", if shared { "Sync is on" } else { "Sync is off" }, if shared { "Show" } else { "Set up" }, if shared { sync_words(a).replace("\n", " ") } else { "Tasks, notes, nudges and shortcuts the same on each Mac." }, if shared { "=box sync" } else { "=box set up sync" }]))
     // Voice
     let name = wake_name(a)
     out.push(cell(1, ["switch", "Jarvis (beta): listen all the time", if a.always { "on" } else { "off" }, "Say \"${name}, my tasks\". Heard on this Mac, never saved or sent.", "always on|always off"]))
@@ -2816,7 +3201,7 @@ priv fn do_quick(mut a: App, does: str) needs { Mac } {
     }
     if k[0] == "check" || (k[0] == "run" && a.by_voice) {
         // "check" came out of a backup file: nobody on this Mac has looked at it yet.
-        ask_first(mut a, Ask.Words, "Run ${k[1]}", if k[0] == "check" { "This program came with a backup. Run it, now and from now on?" } else { "This runs a program, so a voice alone is not enough." })
+        ask_first(mut a, Ask.Words, "Run ${k[1]}", if k[0] == "check" { "This program came from a backup or another Mac. Run it, now and from now on?" } else { "This runs a program, so a voice alone is not enough." })
         a.rows[1].run = if k[0] == "check" { "=trust ${k[1]}" } else { "=run ${k[1]}" }
         return
     }
@@ -3109,13 +3494,8 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         let _ = obey(mut a, a.pending.clone())
         return
     }
-    if run == "=cloud" {
-        backup_set(mut a, picked(0))
-        return
-    }
-    if run.starts_with("=cloud ") {
-        let made = std.bytes.of_str(run[7..run.len()])
-        backup_set(mut a, if Mac.make_folder(made.view_of()) == 0 { run[7..run.len()].clone() } else { picked(0) })
+    if run.starts_with("=cloud") || run.starts_with("=syncat") || run.starts_with("=syncnew") {
+        drive_picked(mut a, run)
         return
     }
     if run.starts_with("=allow ") {
@@ -3555,6 +3935,7 @@ priv fn check_file(mut a: App, path: str, shot: str, dictate: bool) -> u8 needs 
 priv fn finish_line(mut a: App, line: str) needs { Mac, std.sys.Stdio } {
     while a.s.phase == Phase.Working { perform(step(mut a.s, event_of(Mac.next_event(50)), Mac.now_ms()), mut a) }
     settle(mut a)
+    if a.sync_asked { maybe_sync(mut a) }
     std.sys.Stdio.eprintln("> ${line}\n${heard_on_screen()}\n")
 }
 
@@ -3590,6 +3971,13 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
         if line == "@first" {
             a.s.deaf = !is_there(speech_path(a))
             first_choice(mut a)
+            finish_line(mut a, line)
+            continue
+        }
+        if line.starts_with("@loop ") {
+            // The real loop for that many seconds, with nobody at the Mac.
+            let until = Mac.now_ms() + whole(line[6..line.len()]).to_u64() * 1000
+            while Mac.now_ms() < until { tick(mut a, Mac.next_event(100)) }
             finish_line(mut a, line)
             continue
         }
@@ -3693,7 +4081,10 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
         } else {
             if a.s.phase != Phase.Menu { open_menu(mut a, "") }
             Mac.test_pick(if line.starts_with("@") { said_number(line[1..line.len()]) } else { 0 }, b.view_of())
-            perform(step(mut a.s, event_of(Mac.next_event(500)), Mac.now_ms()), mut a)
+            // Something from another Mac may come first. It is taken in when the line is done.
+            let code = Mac.next_event(500)
+            while code == 31 { code = Mac.next_event(500) }
+            perform(step(mut a.s, event_of(code), Mac.now_ms()), mut a)
         }
         finish_line(mut a, line)
     }
@@ -3734,6 +4125,7 @@ priv fn tick(mut a: App, code: u64) needs { Mac } {
     ears(mut a)
     maybe_nudge(mut a)
     maybe_back_up(mut a)
+    maybe_sync(mut a)
     watch_fetch(mut a)
     watch_update(mut a)
     first_choice(mut a)
@@ -3808,6 +4200,12 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
         }
         if code == 30 {
             open_settings(mut a, "")
+            continue
+        }
+        if code == 31 {
+            // Another Mac sent something: taken in now, not at the next look.
+            a.stamp_ms = 0
+            maybe_live(mut a)
             continue
         }
         if code >= 20 {

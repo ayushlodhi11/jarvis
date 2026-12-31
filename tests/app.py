@@ -7,7 +7,7 @@ its own empty home folder, made-up data, and stand-ins for Claude, Codex and 1Pa
   python3 tests/app.py -v tasks         also show what the app said
 
 A case is: name, what to type (see "--say" in docs/GUIDE.md), what must be seen, what must NOT be seen or done."""
-import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
+import concurrent.futures, os, pathlib, random, shutil, socket, subprocess, sys, tempfile, threading, time
 
 APP = pathlib.Path(os.environ.get("APP", pathlib.Path.home() / "Library/Caches/nudgeos/build/NudgeOS.app")) / "Contents/MacOS/NudgeOS"
 DATA = "Library/Application Support/NudgeOS"
@@ -16,6 +16,43 @@ CASES = []
 def case(name, *say, see=(), never=(), files=None, env=None, has=None, lacks=None, tools=("claude", "codex", "op"), sent=None, unsent=False, check=None):
     """files: written before. has/lacks: {file: text} after. sent: text an online AI must have got. unsent: it must have got nothing."""
     CASES.append(dict(name=name, say=say, see=see, never=never, files=files or {}, env=env or {}, has=has or {}, lacks=lacks or {}, tools=tools, sent=sent, unsent=unsent, check=check))
+
+def macs(name, *steps, check, files=None, env=None):
+    """Several made-up Macs with one shared folder. steps: ("a", "sync now") is typed on Mac a; a function gets the world."""
+    CASES.append(dict(name=name, steps=steps, check=check, files=files or {}, env=env or {}))
+
+class World:
+    """What a check looks at: files of a Mac, what it said, the shared folder."""
+    def __init__(self, top, files, env):
+        self.root = pathlib.Path(tempfile.mkdtemp(dir=top)); self.drive = self.root / "drive"; self.drive.mkdir()
+        self.said, self.out, self.bad, self.env, self.homes = {}, "", [], env, {}
+        for m in "abc":
+            h = self.root / m; (h / DATA).mkdir(parents=True); self.homes[m] = h
+            for f, t in files.get(m, {}).items(): (h / DATA / f).write_text(t)
+    def path(self, mac, f): return self.homes[mac] / DATA / f
+    def read(self, mac, f): return self.path(mac, f).read_text() if self.path(mac, f).exists() else ""
+    def shared(self): return sorted(self.drive.glob("NudgeOS sync *"))
+    def type(self, mac, *say, **env):
+        h = self.homes[mac]
+        e = {"HOME": str(h), "CFFIXED_USER_HOME": str(h), "PATH": "/usr/bin:/bin", "NUDGEOS_TEST_UPDATE": "file:///nowhere", "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+             "NUDGEOS_TEST_BACKUP": str(self.drive), "NUDGEOS_TEST_PASSWORD": "made-up-word-1", **self.env, **env}
+        try:
+            r = subprocess.run([str(APP), "--say", *say], env=e, capture_output=True, text=True, timeout=60)
+            if r.returncode: self.bad.append(f"Mac {mac} ended with {r.returncode}")
+            out = r.stdout + r.stderr
+        except subprocess.TimeoutExpired: out = ""; self.bad.append(f"Mac {mac} did not end")
+        self.out += f"[{mac}] {out}"
+        self.said[mac] = "\n".join(l for l in out.split("\n") if not l.startswith("> "))
+        return self.said[mac]
+
+def run_macs(c, top):
+    w = World(top, c["files"], c["env"])
+    for s in c["steps"]:
+        if callable(s): s(w)
+        else: w.type(*s)
+    m = c["check"](w)
+    if m: w.bad.append(m)
+    return c["name"], w.bad, w.out
 
 def tools_in(home, names):
     d = home / ".local/bin"; d.mkdir(parents=True)
@@ -29,6 +66,7 @@ def tools_in(home, names):
         (d / n).write_text(body[n]); (d / n).chmod(0o755)
 
 def run(c, top):
+    if "steps" in c: return run_macs(c, top)
     home = pathlib.Path(tempfile.mkdtemp(dir=top)); data = home / DATA; data.mkdir(parents=True)
     for f, t in c["files"].items():
         p = home / f[2:] if f.startswith("~/") else data / f
@@ -78,7 +116,7 @@ if __name__ == "__main__":
     todo = [c for c in CASES if not want or any(w in c["name"] for w in want)]
     top = tempfile.mkdtemp(prefix="nudgeos-test-")
     try:
-        with concurrent.futures.ThreadPoolExecutor(6) as pool: done = list(pool.map(lambda c: run(c, top), todo))
+        with concurrent.futures.ThreadPoolExecutor(8) as pool: done = list(pool.map(lambda c: run(c, top), todo))
     finally:
         shutil.rmtree(top, ignore_errors=True)
     for name, bad, out in done:

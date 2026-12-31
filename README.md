@@ -8,6 +8,7 @@ A small Mac app for people who would rather talk than click. It fixes your writi
 
 - **Your voice stays on your Mac.** Speech is turned into words by a local model, never online.
 - **The app is 20 MB. You pick the models.** Speech: Parakeet (0.7 GB) or your own file. Writing: a local model (2.7 GB), your own file, or your Claude or Codex (online, no download).
+- **All your Macs the same.** Tasks, notes, nudges and shortcuts sync live on the same Wi-Fi, and through your own Google Drive or iCloud Drive elsewhere, locked with your password.
 - **No account, no server, no tracking.**
 - **What you save in Private never goes to any AI.** Questions that look private are stopped or need a key press first, but that check cannot catch everything.
 - **Written in [Blood](https://github.com/anomalyco/blood)**, with a small Objective-C part for macOS.
@@ -115,6 +116,7 @@ Nothing, unless you ask for it. The one exception is the daily check for a new v
 |---|---|
 | "ask Claude…" or "ask Codex…" | your question |
 | fixing text, after you connect Claude or Codex | the text you asked it to fix |
+| "set up backup" and "set up sync" | a file locked with your password, into your own drive and to your own Macs on the same network |
 | picking a model to download | nothing about you: it comes from Hugging Face |
 | automatic updates, once a day | a request to GitHub for the newest version, nothing about you. Off: "turn off updates" |
 | "my usage" | a request to Claude for your own limits |

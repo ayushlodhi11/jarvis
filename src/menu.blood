@@ -6,7 +6,7 @@ namespace nudgeos
 @derive(Eq)
 pub struct MenuRow { name: str, hint: str = "", run: str }
 
-priv const FEATURES: [[str; 4]; 26] = [
+priv const FEATURES: [[str; 4]; 27] = [
     ["Fix my text", "type it here, or select it and press {fix}", "fix this sentence", "grammar spelling correct rewrite"],
     ["Health nudges", "\"water every 3 hours\"", "health", "nudge water meditate move stretch break vitamins remind reminder fitness"],
     ["Dictate into any app", "hold {dictate}", "?", "type voice speak write"],
@@ -29,6 +29,7 @@ priv const FEATURES: [[str; 4]; 26] = [
     ["Login codes", "\"code for GitHub\"", "code for ", "otp totp 2fa"],
     ["Change my pet", "eight to choose from", "my pet", "cat dog fox panda penguin bunny frog dragon animal character name"],
     ["Backup", "\"set up backup\"  \"restore\"", "backup", "drive icloud save copy recovery back up"],
+    ["Sync my Macs", "\"set up sync\"", "sync", "computers devices same drive icloud share multiple laptop"],
     ["Settings", "⌘,   voice, AI, keys, nudges, apps", "settings", "preferences config connect apps options models shortcuts"],
     ["What's new", "a short walk through it", "what's new", "news features changes release"],
     ["Help", "\"what can you do?\"", "help", "shortcuts guide keys settings"],
@@ -91,6 +92,7 @@ pub fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
         .MakeQuick(q) => if q.len() > 0 { "New shortcut: ${q}" } else { "My shortcuts" }
         .DropQuick(word) => "Remove the shortcut ${word}"
         .Record(how) => if how == "start" { "Record a voice note" } else if how == "stop" { "Stop recording" } else { "My recordings" }
+        .Sync(how) => if how == "set" { "Choose where my Macs meet" } else if how == "now" { "Sync now" } else if how == "off" { "Turn off sync" } else if how == "new" { "Choose a new sync password" } else { "Sync between my Macs" }
         .Backup(how) => if how == "set" { "Choose where the backup goes" } else if how == "now" { "Back up now" } else if how == "off" { "Turn off the backup" } else if how == "restore" { "Restore from a backup file" } else { "Backup" }
         .Hearing(what) => if what == "get" { "Get the speech model" } else if what == "add" { "Use my own speech model" } else { "Choose speech model" }
         .Writer(who) => if who == "add" { "Use my own writing model" } else if who == "mac" { "Get the local writing model" } else if who.len() > 0 { "Let ${who_name(who)} fix text and answer" } else { "Choose my AI" }

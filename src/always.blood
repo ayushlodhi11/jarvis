@@ -166,6 +166,7 @@ pub fn needs_a_key(ask: Ask) -> bool {
         .Hearing(what) => what.len() > 0
         .Update(how) => how != "now"
         .Backup(how) => how.len() > 0 && how != "now"
+        .Sync(how) => how == "set" || how == "off" || how == "new"
         .SetKeys(_, _) => true
         .MakeQuick(q) => q.len() > 0
         .DropQuick(_) => true
