@@ -37,6 +37,8 @@ NudgeOS has no window and no Dock icon. It waits for ⌃Space. Its small icon in
 
 The first time NudgeOS opens, it asks two things. Everything works by typing until you pick, and you can change both later.
 
+NudgeOS first looks for models that are already on your Mac, in the folders of Hex, LM Studio, Hugging Face and llama.cpp. If it finds the one it needs, it uses it and does not ask. Another writing model it finds there becomes a row in the list, with no download. It does not look in Documents or Downloads.
+
 **1. What turns your voice into words?** Later: type "choose speech model".
 
 <img src="pictures/speech.png" alt="Parakeet, your own speech model, or later" width="560">

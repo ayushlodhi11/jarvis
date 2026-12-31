@@ -73,6 +73,8 @@ extern service Mac {
     fn write_file(path: [u8], text: [u8]) -> u64 = "nos_write_file"
     fn has_file(path: [u8]) -> u64 = "nos_has_file"
     fn has_tool(name: [u8]) -> u64 = "nos_has_tool"
+    /// A model another app left on this Mac: 0 the usual writing model, 1 one that hears, 2 another that writes.
+    fn find_model(kind: u64, home: [u8], mut out: [u8]) -> u64 = "nos_find_model"
     /// Gets the local writing model (0) or the speech model (1), or goes on where it stopped. 0 started, 1 already busy, 2 failed.
     fn fetch(kind: u64, path: [u8]) -> u64 = "nos_fetch"
     /// 0 nothing, 1 to 99 per cent, and once at the end: 200 done, 201 no space, 202 failed.
@@ -161,6 +163,10 @@ priv struct App {
     first: bool = false
     /// Where the usual speech model lives, shared with Hex.
     speech: str = ""
+    /// Models other apps left here, or "".
+    found_speech: str = ""
+    found_writer: str = ""
+    found_other: str = ""
     /// An own model file being tried.
     tried: str = ""
     trying_speech: bool = false
@@ -340,7 +346,8 @@ priv fn is_there(path: str) -> bool needs { Mac } {
 /// The person's own file while it is there, else the usual one.
 priv fn speech_path(a: App) -> str needs { Mac } {
     let own = setting(settings(a), "speech model")
-    if is_there(own) { own } else { a.speech.clone() }
+    if is_there(own) { return own }
+    if is_there(a.speech) || !is_there(a.found_speech) { a.speech.clone() } else { a.found_speech.clone() }
 }
 
 priv fn load_speech(a: App) needs { Mac } {
@@ -350,12 +357,29 @@ priv fn load_speech(a: App) needs { Mac } {
 
 priv fn use_writer_file(mut a: App) needs { Mac } {
     let own = setting(settings(a), "writer model")
-    a.model = if is_there(own) { own } else { "${a.home}/models/writer.gguf" }
+    let usual = "${a.home}/models/writer.gguf"
+    a.model = if is_there(own) { own } else if !is_there(usual) && is_there(a.found_writer) { a.found_writer.clone() } else { usual }
+}
+
+/// Looks for models that are already here, so nobody downloads one twice.
+priv fn look_for_models(mut a: App, home: str) needs { Mac } {
+    a.found_speech = find_model(1, home)
+    a.found_writer = find_model(0, home)
+    a.found_other = find_model(2, home)
+    use_writer_file(mut a)
+}
+
+priv fn find_model(kind: u64, home: str) -> str needs { Mac } {
+    let h = std.bytes.of_str(home)
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = Mac.find_model(kind, h.view_of(), mut buf.items.slice_mut(0, 4096))
+    let path = to_text(buf, n)
+    if path.contains("\t") || path.contains("\n") { "" } else { path }
 }
 
 priv fn choose_speech(mut a: App, why: str) needs { Mac } {
-    let own = setting(settings(a), "speech model")
-    let mine = is_there(own)
+    let own = speech_path(a)
+    let mine = own != a.speech
     let going = Mac.fetch_state(1)
     let hint = if is_there(a.speech) { if mine { "ready to use" } else { "in use" } } else if going > 0 && going < 100 { "downloading, ${going}%" } else { "English, 0.7 GB download" }
     a.rows = [MenuRow { name: "Parakeet", hint: hint, run: "get speech model" }, MenuRow { name: "Use my own speech model", hint: if mine { "in use: ${file_name(own)}" } else { "a .gguf file, such as Whisper" }, run: "add speech model" }, MenuRow { name: "Later, I'll type", run: "=later" }]
@@ -409,6 +433,10 @@ priv fn next_choice(mut a: App, news: str) needs { Mac } {
 /// An own file is tried before it is kept.
 priv fn add_model(mut a: App, key: str) needs { Mac } {
     let path = picked(3)
+    try_model(mut a, key, path)
+}
+
+priv fn try_model(mut a: App, key: str, path: str) needs { Mac } {
     if path.len() == 0 {
         say("Nothing changed.", false)
         return
@@ -428,7 +456,7 @@ priv fn add_model(mut a: App, key: str) needs { Mac } {
     say("Trying ${file_name(path)}. A big one takes a while…", false)
     Mac.rest()
     let old = a.model.clone()
-    a.model = path
+    a.model = path.clone()
     start_work(mut a, Job.Try, FIX_RULES, fix_talk("he go to school"))
     a.model = old
 }
@@ -466,7 +494,8 @@ priv fn choose_writer(mut a: App, why: str) needs { Mac } {
     let rows: Vec<MenuRow> = Vec.new()
     let own = setting(settings(a), "writer model")
     let mine = is_there(own)
-    let mac = if now == "mac" && !mine { "in use" } else if is_there("${a.home}/models/writer.gguf") { "private, works offline" } else if going > 0 && going < 100 { "downloading, ${going}%" } else { "private, 2.7 GB download" }
+    let mac = if now == "mac" && !mine { "in use" } else if a.model != own && has_model(a) || is_there("${a.home}/models/writer.gguf") || is_there(a.found_writer) { "private, works offline" } else if going > 0 && going < 100 { "downloading, ${going}%" } else { "private, 2.7 GB download" }
+    if is_there(a.found_other) && a.found_other != own { rows.push(MenuRow { name: "Use ${file_name(a.found_other)}", hint: "already on this Mac", run: "=found" }) }
     rows.push(MenuRow { name: "Local model on this Mac", hint: mac, run: "get local model" })
     for who in ["claude", "codex"] {
         let n = std.bytes.of_str(who)
@@ -1349,6 +1378,11 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         let _ = obey(mut a, meant)
         return
     }
+    if run == "=found" {
+        let path = a.found_other.clone()
+        try_model(mut a, "writer model", path)
+        return
+    }
     if run == "=later" {
         next_choice(mut a, "Tap ${key_text(keys_of(settings(a), 5))} and type. To talk later, type \"choose speech model\".")
         return
@@ -1762,7 +1796,7 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
     let _ = Mac.start()
     let home = std.sys.Env.var("HOME") ?? ""
     let a = App { model: "${home}/Library/Application Support/NudgeOS/models/writer.gguf", home: "${home}/Library/Application Support/NudgeOS", speech: "${home}${MODEL}" }
-    use_writer_file(mut a)
+    look_for_models(mut a, home)
     if args.len() > 1 && args[0] == "--say" {
         Mac.test_copied(std.bytes.of_str("").view_of())
         let lines: Vec<str> = Vec.new()

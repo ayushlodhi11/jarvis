@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -66,6 +67,7 @@ void nos_show_private(const uint8_t *text, size_t n);
 uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap);
 uint64_t nos_has_file(const uint8_t *path, size_t n);
 uint64_t nos_has_tool(const uint8_t *name, size_t n);
+uint64_t nos_find_model(uint64_t kind, const uint8_t *home, size_t hn, uint8_t *out, size_t cap);
 uint64_t nos_fetch(uint64_t kind, const uint8_t *path, size_t n);
 uint64_t nos_fetch_state(uint64_t kind);
 static void fetch_stop(void);
@@ -1856,6 +1858,49 @@ static const unsigned long long FETCH_BYTES[2] = {2740000000ull, 731357568ull};
 
 uint64_t nos_has_file(const uint8_t *path, size_t n) { return [NSFileManager.defaultManager fileExistsAtPath:str(path, n)]; }
 uint64_t nos_has_tool(const uint8_t *name, size_t n) { return find_program(str(name, n)) != nil; }
+
+// A model another app already put on this Mac: kind 0 the exact writing model NudgeOS would download, 1 one that
+// hears, 2 any other that can write. Only the usual model folders are looked at, never Documents or Downloads.
+uint64_t nos_find_model(uint64_t kind, const uint8_t *home, size_t hn, uint8_t *out, size_t cap) {
+    NSArray *in = kind == 1 ? @[@"Library/Application Support/hex/models"]
+                            : @[@".lmstudio/models", @".cache/lm-studio/models", @".cache/huggingface/hub", @"Library/Caches/llama.cpp"];
+    NSString *usual = FETCH_URL[0].lastPathComponent.lowercaseString, *best = @"";
+    unsigned long long best_size = 0;
+    for (NSString *d in in) {
+        NSString *dir = [str(home, hn) stringByAppendingPathComponent:d];
+        NSDirectoryEnumerator *e = [NSFileManager.defaultManager enumeratorAtPath:dir];
+        int seen = 0;
+        for (NSString *f in e) {
+            if (++seen > 20000) break;
+            if (e.level > 8) [e skipDescendants];
+            NSString *n = f.lastPathComponent.lowercaseString;
+            if (![n hasSuffix:@".gguf"]) continue;
+            NSString *path = [dir stringByAppendingPathComponent:f];
+            struct stat st;
+            if (stat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            unsigned long long size = (unsigned long long)st.st_size;
+            // llama.cpp puts the maker's name before the file name.
+            bool same = [n hasSuffix:usual];
+            if (kind == 0) {
+                if (same && size > FETCH_BYTES[0] - 5000000 && size < FETCH_BYTES[0] + 5000000) return give(path, out, cap);
+                continue;
+            }
+            if (kind == 1) {
+                bool hears = false;
+                for (NSString *w in @[@"parakeet", @"whisper", @"canary", @"moonshine", @"sensevoice", @"voxtral"]) hears |= [n containsString:w];
+                if (!hears || size < 20000000) continue;
+                if ([n containsString:@"parakeet"]) size += 1ull << 40; // the fastest one first
+            } else {
+                bool other = false;
+                for (NSString *w in @[@"mmproj", @"embed", @"rerank", @"-of-0", @"whisper", @"parakeet", @"tts", @"lora"]) other |= [n containsString:w];
+                // Too small writes badly, too big does not fit in a small Mac.
+                if (same || other || size < 1000000000ull || size > 6000000000ull) continue;
+            }
+            if (size > best_size) { best_size = size; best = path; }
+        }
+    }
+    return give(best, out, cap);
+}
 
 static void fetch_set(uint64_t kind, uint64_t s) {
     pthread_mutex_lock(&lock);
