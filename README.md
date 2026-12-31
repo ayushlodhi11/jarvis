@@ -13,9 +13,21 @@ A small Mac app for people who would rather talk than click. It fixes your writi
 
 > **Early version.** Built and tried on Apple chips with macOS 26. Do not keep your only copy of anything in it yet.
 
-## Start
+## Install
 
-You need a Mac with an Apple chip, Apple's Command Line Tools (`xcode-select --install`) and about 5 GB free.
+You need a Mac with an Apple chip, macOS 15 or newer and about 5 GB free. Paste this in Terminal:
+
+```bash
+curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
+```
+
+It downloads the [latest release](https://github.com/ayushlodhi11/nudgeos/releases/latest) and two local models (3.5 GB, once), checks each file, signs the app for your Mac and opens it. No password, no `sudo`. Run it again to update. You can [read the script](scripts/install.sh) first.
+
+Then hold **⌃Space** and say "help".
+
+## Build it yourself
+
+You also need Apple's Command Line Tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/ayushlodhi11/nudgeos.git
@@ -26,8 +38,6 @@ scripts/sign-local.sh ~/Library/Caches/nudgeos/build/NudgeOS.app
 cp -R ~/Library/Caches/nudgeos/build/NudgeOS.app /Applications/
 open /Applications/NudgeOS.app
 ```
-
-Then hold **⌃Space** and say "help".
 
 ## Guide
 

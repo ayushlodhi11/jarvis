@@ -12,6 +12,16 @@
 
 ### The app
 
+Paste this in Terminal. Run it again any time to update.
+
+```bash
+curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
+```
+
+It takes a while the first time: the two local models are 3.5 GB. **The app is not checked by Apple (notarized) yet.** The script signs it with a certificate made on your Mac instead.
+
+**Or build it yourself:**
+
 1. Install Apple's Command Line Tools: `xcode-select --install`
 2. Get the code: `git clone https://github.com/ayushlodhi11/nudgeos.git && cd nudgeos`
 3. Get the parts: `scripts/get-parts.sh` (about 3.6 GB, once; every file is checked)

@@ -9,7 +9,7 @@ umask 077
 if [[ ! -s "$D/id" ]]; then
   mkdir -p "$D"; chmod 700 "$D"; T="$(mktemp -d "$D/new.XXXXXX")"; trap 'rm -rf "$T"' EXIT
   [[ -e "$KC" ]] && { echo "A half-made keychain is in the way: $KC" >&2; exit 1; }
-  openssl rand -hex 24 > "$D/pass"
+  /usr/bin/openssl rand -hex 24 > "$D/pass"
   print -l '[req]' 'distinguished_name=d' 'x509_extensions=x' 'prompt=no' '[d]' 'CN=NudgeOS (this Mac only)' '[x]' \
     'basicConstraints=critical,CA:false' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=critical,codeSigning' > "$T/c.cnf"
   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 7300 -config "$T/c.cnf" -keyout "$T/k.pem" -out "$T/c.pem" 2>/dev/null
