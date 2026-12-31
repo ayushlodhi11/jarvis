@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Installs or updates NudgeOS without building it. It downloads one release, checks it, signs it with a certificate made
-# on this Mac, gets the two local models, and opens the app. It never asks for a password and never uses sudo.
+# on this Mac, gets the speech model, and opens the app. It never asks for a password and never uses sudo.
 #   curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
 set -euo pipefail
 
@@ -18,7 +18,7 @@ main() {
     ditto -xk "$TMP/NudgeOS.zip" "$TMP/new"
     echo "2/4  Signing it for this Mac"
     zsh "$TMP/new/sign-local.sh" "$TMP/new/NudgeOS.app" >/dev/null
-    echo "3/4  Speech and writing models, 3.5 GB the first time"
+    echo "3/4  Speech model, 0.7 GB the first time"
     zsh "$TMP/new/get-models.sh"
     local apps="${NUDGEOS_APPS:-}"
     if [[ -z "$apps" ]]; then
@@ -34,6 +34,6 @@ main() {
     rm -rf "$apps/NudgeOS.app"
     mv "$apps/NudgeOS.new.app" "$apps/NudgeOS.app"
     [[ -n "${NUDGEOS_APPS:-}" ]] || open "$apps/NudgeOS.app"
-    echo "\nReady. Hold Control+Space and say \"help\"."
+    echo "\nReady. Pick who fixes your text: a local model, Claude or Codex.\nThen hold Control+Space and say \"help\"."
 }
 main "$@"

@@ -18,13 +18,13 @@ Paste this in Terminal. Run it again any time to update.
 curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
 ```
 
-It takes a while the first time: the two local models are 3.5 GB. **The app is not checked by Apple (notarized) yet.** The script signs it with a certificate made on your Mac instead.
+The first time it downloads 0.75 GB, nearly all of it the speech model. **The app is not checked by Apple (notarized) yet.** The script signs it with a certificate made on your Mac instead.
 
 **Or build it yourself:**
 
 1. Install Apple's Command Line Tools: `xcode-select --install`
 2. Get the code: `git clone https://github.com/ayushlodhi11/nudgeos.git && cd nudgeos`
-3. Get the parts: `scripts/get-parts.sh` (about 3.6 GB, once; every file is checked)
+3. Get the parts: `scripts/get-parts.sh` (about 0.9 GB, once; every file is checked)
 4. Build: `scripts/build.sh`
 5. Sign: `scripts/sign-local.sh ~/Library/Caches/nudgeos/build/NudgeOS.app`
 6. Copy `NudgeOS.app` from `~/Library/Caches/nudgeos/build` to Applications and open it.
@@ -32,6 +32,24 @@ It takes a while the first time: the two local models are 3.5 GB. **The app is n
 NudgeOS has no window and no Dock icon. It waits for ⌃Space. Its small icon in the menu bar has Help, Start at login and Quit.
 
 **Why sign?** The script makes a certificate that lives only on your Mac. With it, macOS sees every new build as the same app and keeps your permissions.
+
+### Pick who fixes text and answers
+
+The first time NudgeOS opens, it asks. Say "choose AI" to change it any time.
+
+<img src="pictures/choose.png" alt="Local model, Claude or Codex" width="560">
+
+| Pick | Download | Good to know |
+|---|---|---|
+| Local model on this Mac | 2.7 GB, once | private, works offline; needs about 4 GB of memory while it works |
+| Connect Claude | none | needs [Claude Code](https://claude.com/claude-code), signed in; text you fix goes online |
+| Connect Codex | none | needs Codex, signed in; text you fix goes online |
+
+You can work while the local model downloads. If it is cut off, it goes on from there. Without any of the three, talking, dictation, tasks, Private and backup all still work.
+
+With Claude or Codex, text that clearly holds a secret is not sent, and doubtful text needs a key press first. That check cannot catch everything. Also, NudgeOS then guesses less when it does not understand you: that guess is only made by the local model.
+
+To remove the local model, delete `writer.gguf` in `~/Library/Application Support/NudgeOS/models`.
 
 ### Two permissions
 

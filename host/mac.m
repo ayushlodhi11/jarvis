@@ -64,6 +64,11 @@ uint64_t nos_private_save(const uint8_t *text, size_t n);
 void nos_private_close(void);
 void nos_show_private(const uint8_t *text, size_t n);
 uint64_t nos_backup_pick(uint64_t file, uint8_t *out, size_t cap);
+uint64_t nos_has_file(const uint8_t *path, size_t n);
+uint64_t nos_has_tool(const uint8_t *name, size_t n);
+uint64_t nos_fetch(const uint8_t *path, size_t n);
+uint64_t nos_fetch_state(void);
+static void fetch_stop(void);
 uint64_t nos_backup_password(uint64_t kind);
 uint64_t nos_backup_write(const uint8_t *folder, size_t fn, const uint8_t *day, size_t dn, const uint8_t *text, size_t n, uint64_t private_one);
 uint64_t nos_backup_read(const uint8_t *path, size_t pn, uint8_t *out, size_t cap, uint64_t *size);
@@ -809,7 +814,7 @@ void nos_copy_secret(const uint8_t *text, size_t n) {
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *x) { (void)x; wipe_copy(); }];
     signal(SIGTERM, SIG_IGN);
     term = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
-    dispatch_source_set_event_handler(term, ^{ wipe_copy(); exit(0); });
+    dispatch_source_set_event_handler(term, ^{ wipe_copy(); fetch_stop(); exit(0); });
     dispatch_resume(term);
 }
 
@@ -1355,6 +1360,7 @@ void nos_load_engine(const uint8_t *path, size_t n) {
 
 // The engine must be closed before the program ends, or its graphics memory check aborts.
 void nos_stop(void) {
+    fetch_stop();
     nos_mic_stop(0);
     nos_rest();
     dispatch_sync(speech, ^{
@@ -1825,4 +1831,98 @@ uint64_t nos_backup_read(const uint8_t *path, size_t pn, uint8_t *out, size_t ca
     nos_backup_close();
     *size = ok ? got : 0;
     return ok ? 0 : 2;
+}
+
+// ---- the local writing model, fetched only when the person picks it
+
+static NSTask *fetching;
+static NSString *fetch_part;
+static uint64_t fetch_now; // 0 nothing, 1 to 100 per cent, 200 done, 201 no space, 202 failed
+#define FETCH_URL @"https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"
+#define FETCH_SHA @"00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+#define FETCH_BYTES 2740000000ull
+
+uint64_t nos_has_file(const uint8_t *path, size_t n) { return [NSFileManager.defaultManager fileExistsAtPath:str(path, n)]; }
+uint64_t nos_has_tool(const uint8_t *name, size_t n) { return find_program(str(name, n)) != nil; }
+
+static void fetch_set(uint64_t s) {
+    pthread_mutex_lock(&lock);
+    fetch_now = s;
+    pthread_mutex_unlock(&lock);
+}
+
+static void fetch_stop(void) {
+    // The part stays: the next start goes on from there.
+    if (fetching.running) [fetching terminate];
+    fetching = nil;
+}
+
+static NSString *file_sha(NSString *path) {
+    FILE *f = fopen(path.fileSystemRepresentation, "rb");
+    if (!f) return nil;
+    CC_SHA256_CTX c;
+    CC_SHA256_Init(&c);
+    static uint8_t b[1 << 20];
+    size_t n;
+    while ((n = fread(b, 1, sizeof b, f)) > 0) CC_SHA256_Update(&c, b, (CC_LONG)n);
+    fclose(f);
+    uint8_t d[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(d, &c);
+    NSMutableString *s = [NSMutableString string];
+    for (size_t i = 0; i < sizeof d; i++) [s appendFormat:@"%02x", d[i]];
+    return s;
+}
+
+// Starts, or goes on with, the download. 0 started, 1 already busy, 2 could not.
+uint64_t nos_fetch(const uint8_t *path, size_t n) {
+    if (fetching) return 1;
+    NSString *to = str(path, n), *part = [to stringByAppendingString:@".part"], *url = FETCH_URL, *sha = FETCH_SHA;
+    if (test_board) {
+        NSDictionary *e = NSProcessInfo.processInfo.environment;
+        url = e[@"NUDGEOS_TEST_MODEL"] ?: @"file:///none";
+        sha = e[@"NUDGEOS_TEST_SHA"] ?: @"";
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = to.stringByDeletingLastPathComponent;
+    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) return 2;
+    unsigned long long have = [[fm attributesOfItemAtPath:part error:nil] fileSize], room = [[fm attributesOfFileSystemForPath:dir error:nil][NSFileSystemFreeSize] unsignedLongLongValue];
+    if (room + have < FETCH_BYTES + 1000000000ull) { fetch_set(201); return 0; }
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
+    // -q: no settings file of the person changes what is fetched. A lost connection is tried again.
+    t.arguments = @[@"-q", @"-fsSL", @"--retry", @"20", @"--retry-all-errors", @"--retry-delay", @"5", @"--speed-limit", @"1000", @"--speed-time", @"60", @"-C", @"-", @"-o", part, url];
+    t.standardInput = NSFileHandle.fileHandleWithNullDevice;
+    t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![t launchAndReturnError:nil]) return 2;
+    fetching = t;
+    fetch_part = part;
+    fetch_set(1);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [t waitUntilExit];
+        if (t.terminationReason == NSTaskTerminationReasonUncaughtSignal) return; // stopped with the app
+        // 33 and 22: the whole file may be there already, so the checksum decides.
+        bool whole = [file_sha(part) isEqualToString:sha];
+        if (whole) {
+            [fm removeItemAtPath:to error:nil];
+            whole = [fm moveItemAtPath:part toPath:to error:nil];
+        } else if (t.terminationStatus == 0) {
+            [fm removeItemAtPath:part error:nil]; // complete but wrong: never go on from it
+        }
+        fetch_set(whole ? 200 : 202);
+    });
+    return 0;
+}
+
+// An end is told once, and then it is 0 again.
+uint64_t nos_fetch_state(void) {
+    pthread_mutex_lock(&lock);
+    uint64_t s = fetch_now;
+    if (s >= 200) fetch_now = 0;
+    pthread_mutex_unlock(&lock);
+    if (s >= 200) { fetching = nil; return s; }
+    if (!s) return 0;
+    unsigned long long have = [[NSFileManager.defaultManager attributesOfItemAtPath:fetch_part error:nil] fileSize];
+    uint64_t p = have * 100 / FETCH_BYTES;
+    return p < 1 ? 1 : p > 99 ? 99 : p;
 }

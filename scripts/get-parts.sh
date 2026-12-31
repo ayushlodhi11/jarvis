@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Downloads what NudgeOS is built from, each at a fixed version and checked before use. About 3.6 GB, once.
+# Downloads what NudgeOS is built from, each at a fixed version and checked before use. About 0.9 GB, once.
 # Usage: scripts/get-parts.sh [--no-models]
 set -euo pipefail
 cd "$(dirname "$0")/.."

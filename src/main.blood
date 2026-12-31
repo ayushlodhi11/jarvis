@@ -71,6 +71,12 @@ extern service Mac {
     fn read_file(path: [u8], mut out: [u8], mut size: u64) -> u64 = "nos_read_file"
     /// All or nothing: a crash never leaves half a file.
     fn write_file(path: [u8], text: [u8]) -> u64 = "nos_write_file"
+    fn has_file(path: [u8]) -> u64 = "nos_has_file"
+    fn has_tool(name: [u8]) -> u64 = "nos_has_tool"
+    /// Gets the local writing model, or goes on where it stopped. 0 started, 1 already busy, 2 failed.
+    fn fetch(path: [u8]) -> u64 = "nos_fetch"
+    /// 0 nothing, 1 to 99 per cent, and once at the end: 200 done, 201 no space, 202 failed.
+    fn fetch_state() -> u64 = "nos_fetch_state"
     /// Lets the person pick: 0 a folder, 1 a backup file, 2 one of Private. Its path, or nothing.
     fn backup_pick(file: u64, mut out: [u8]) -> u64 = "nos_backup_pick"
     /// Asks for a recovery password, which stays in the Mac layer. 0 done, 1 cancelled, 2 failed.
@@ -147,6 +153,9 @@ priv struct App {
     typed: str = ""
     /// They pressed a key to send this one question.
     sure: bool = false
+    fetch_looked_ms: u64 = 0
+    fetch_begun: bool = false
+    asked_writer: bool = false
     /// When the daily backup last tried.
     backup_tried_ms: u64 = 0
     report: str = ""
@@ -313,14 +322,153 @@ priv fn run_tool(mut a: App, job: Job, name: str, args: Vec<str>, input: str, fo
     true
 }
 
+priv fn is_online(who: str) -> bool { who == "claude" || who == "codex" }
+
+priv fn has_model(a: App) -> bool needs { Mac } {
+    let m = std.bytes.of_str(a.model)
+    Mac.has_file(m.view_of()) == 1
+}
+
+/// Who fixes text: an online AI only when the person picked it, else the local model when it is here, else nobody yet.
+priv fn writer(a: App) -> str needs { Mac } {
+    let who = setting(settings(a), "writer")
+    if is_online(who) { return who }
+    if has_model(a) { "mac" } else { "" }
+}
+
+priv fn choose_writer(mut a: App, why: str) needs { Mac } {
+    let now = writer(a)
+    let going = Mac.fetch_state()
+    let rows: Vec<MenuRow> = Vec.new()
+    let mac = if now == "mac" { "in use" } else if has_model(a) { "private, works offline" } else if going > 0 && going < 100 { "downloading, ${going}%" } else { "private, 2.7 GB download" }
+    rows.push(MenuRow { name: "Local model on this Mac", hint: mac, run: "get local model" })
+    for who in ["claude", "codex"] {
+        let n = std.bytes.of_str(who)
+        let hint = if now == who { "in use" } else if Mac.has_tool(n.view_of()) == 1 { "online, no download" } else { "online, needs its app first" }
+        rows.push(MenuRow { name: "Connect ${if who == "claude" { "Claude" } else { "Codex" }}", hint: hint, run: "connect ${who}" })
+    }
+    a.rows = rows
+    a.typed = ""
+    put_menu(a, "${why}${if why.len() > 0 { " " } else { "" }}Who should fix text and answer?", "", 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+priv fn set_writer(mut a: App, who: str) needs { Mac } {
+    if who == "" {
+        choose_writer(mut a, "")
+        return
+    }
+    if is_online(who) {
+        let n = std.bytes.of_str(who)
+        if Mac.has_tool(n.view_of()) != 1 {
+            say(if who == "claude" { "Install Claude Code and sign in first:\nclaude.com/claude-code\nThen pick this again." } else { "Install Codex and sign in first:\ndevelopers.openai.com/codex\nThen pick this again." }, false)
+            time_to_read(mut a.s, 160)
+            return
+        }
+        let ok = set(a, "writer", who) && set(a, "ask", who)
+        say(if ok { "${who_name(who)} now fixes your text and answers.\nThat text leaves this Mac. Your voice does not." } else { "I could not save that." }, false)
+        return
+    }
+    if !set(a, "writer", "mac") || !set(a, "ask", "mac") {
+        say("I could not save that.", false)
+        return
+    }
+    if has_model(a) {
+        say("The local model fixes your text and answers now.", false)
+        return
+    }
+    let m = std.bytes.of_str(a.model)
+    if Mac.fetch(m.view_of()) == 2 {
+        say("I could not start the download.", false)
+        return
+    }
+    say("Getting the local model, 2.7 GB.\nKeep working. I tell you when it is ready.", false)
+}
+
+/// Looks at the download now and then, and goes on with one that was cut off by a restart.
+priv fn watch_fetch(mut a: App) needs { Mac } {
+    let now = Mac.now_ms()
+    if a.s.phase != Phase.Idle || now < a.fetch_looked_ms + 2000 { return }
+    a.fetch_looked_ms = now
+    let s = Mac.fetch_state()
+    if s >= 200 {
+        let _ = may_interrupt(mut a.s, now)
+        say(if s == 200 { "The local model is ready. It fixes your text and answers now." } else if s == 201 { "The local model needs 4 GB of free space. Make room, then say \"get local model\"." } else { "The download stopped. Say \"get local model\" to go on from there." }, false)
+        return
+    }
+    if s == 0 && !a.fetch_begun && setting(settings(a), "writer") == "mac" && !has_model(a) {
+        a.fetch_begun = true
+        let m = std.bytes.of_str(a.model)
+        let _ = Mac.fetch(m.view_of())
+    }
+}
+
+/// The very first start: who does the writing is the one thing only the person can say.
+priv fn first_choice(mut a: App) needs { Mac } {
+    if a.s.phase != Phase.Idle || a.asked_writer { return }
+    a.asked_writer = true
+    if writer(a) != "" || setting(settings(a), "writer").len() > 0 || setting(settings(a), "asked writer") == "yes" { return }
+    if set(a, "asked writer", "yes") { choose_writer(mut a, "Welcome.") }
+}
+
+/// Sends the text in `a.asked` to whoever does the fixing.
+priv fn fix_with(mut a: App) needs { Mac } {
+    let who = writer(a)
+    if who == "" {
+        a.in_place = false
+        choose_writer(mut a, "Fixing text needs an AI.")
+        return
+    }
+    if who == "mac" {
+        start_work(mut a, Job.Fix, FIX_RULES, fix_talk(a.asked))
+        return
+    }
+    let seen = care(a.asked)
+    if seen == Care.Nobody {
+        a.in_place = false
+        say("That text has something private in it, so I did not send it.\nThe local model can fix it: say \"get local model\".", false)
+        return
+    }
+    if seen == Care.AskFirst && !a.sure {
+        a.in_place = false
+        a.rows = [MenuRow { name: "Leave it", run: "=no" }, MenuRow { name: "Fix it with ${who_name(who)}", hint: "then ⌘V", run: "=fix" }]
+        a.typed = ""
+        put_menu(a, "This text may hold something private.", "", 1)
+        menu_opened(mut a.s, Mac.now_ms())
+        return
+    }
+    let args: Vec<str> = online_args(who, FIX_RULES)
+    let text = if who == "claude" { framed(a.asked) } else { "${FIX_RULES}\n\n${framed(a.asked)}" }
+    if !run_tool(mut a, Job.Fix, who, args, text, "") {
+        a.in_place = false
+        say("${who_name(who)} is not installed on this Mac any more. Say \"choose AI\".", false)
+    }
+}
+
+/// No tools, no files, no settings, no saved chat.
+priv fn online_args(who: str, rules: str) -> Vec<str> {
+    if who == "claude" {
+        ["-p", "--model", "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", rules.clone()]
+    } else {
+        ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--color", "never", "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "multi_agent", "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation", "-"]
+    }
+}
+
 /// Online AIs get the question and nothing else: no tools, no files, no settings, no saved chat.
 priv fn question(mut a: App, asked_who: str, q: str) needs { Mac } {
-    let who = if asked_who.len() > 0 { asked_who.clone() } else { setting(settings(a), "ask") }
-    if who != "claude" && who != "codex" { who = "mac" }
+    let who = if asked_who.len() > 0 { asked_who.clone() } else { usual(a) }
+    if !is_online(who) { who = "mac" }
+    if who == "mac" && !has_model(a) {
+        choose_writer(mut a, "Answers on this Mac need the local model.")
+        return
+    }
     let allowed = care(q)
     if allowed == Care.AskFirst && who != "mac" && !a.sure {
         // Talking is not enough here: only a key press or a click sends it.
-        a.rows = [MenuRow { name: ask_line("mac", q), hint: "stays here", run: "=mac ${q}" }, MenuRow { name: ask_line(who, q), run: "=send ${who} ${q}" }]
+        let rows: Vec<MenuRow> = Vec.new()
+        rows.push(if has_model(a) { MenuRow { name: ask_line("mac", q), hint: "stays here", run: "=mac ${q}" } } else { MenuRow { name: "Don't ask", run: "=no" } })
+        rows.push(MenuRow { name: ask_line(who, q), run: "=send ${who} ${q}" })
+        a.rows = rows
         a.typed = ""
         put_menu(a, "This may hold something private. Who should see it?", "", 1)
         menu_opened(mut a.s, Mac.now_ms())
@@ -340,11 +488,7 @@ priv fn question(mut a: App, asked_who: str, q: str) needs { Mac } {
         start_work(mut a, Job.Answer, ANSWER_RULES, q.replace(SPLIT, " "))
         return
     }
-    let args: Vec<str> = if who == "claude" {
-        ["-p", "--model", "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", ANSWER_RULES]
-    } else {
-        ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--color", "never", "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "multi_agent", "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation", "-"]
-    }
+    let args: Vec<str> = online_args(who, ANSWER_RULES)
     let text = if who == "claude" { q.clone() } else { "${ANSWER_RULES}\n\nQuestion: ${q}" }
     if !run_tool(mut a, Job.Answer, who, args, text, "") { say("${who_name(who)} is not installed on this Mac.", false) }
 }
@@ -758,8 +902,8 @@ priv fn fix_here(mut a: App, from_keys: bool) needs { Mac } {
     if r == 0 {
         a.asked = to_text(buf, n)
         a.in_place = true
-        start_work(mut a, Job.Fix, FIX_RULES, fix_talk(a.asked))
-        Mac.sign(2)
+        fix_with(mut a)
+        if a.in_place { Mac.sign(2) }
         return
     }
     if r == 2 {
@@ -796,7 +940,7 @@ priv fn fix(mut a: App, text: str) needs { Mac } {
     }
     a.asked = text.clone()
     say("Fixing…", false)
-    start_work(mut a, Job.Fix, FIX_RULES, fix_talk(text))
+    fix_with(mut a)
 }
 
 priv fn fix_copied(mut a: App) needs { Mac } {
@@ -829,6 +973,7 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
         .Add(words) => add_task(mut a, words)
         .Done(words) => finish_task(mut a, words)
         .Undo => undo(mut a)
+        .Writer(who) => set_writer(mut a, who)
         .Backup(how) => {
             if how == "set" {
                 backup_set(mut a)
@@ -844,7 +989,11 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
             }
         }
         .Question(who, q) => question(mut a, who, q)
-        .Answerer(who) => say(if set(a, "ask", who) { "From now on, ${who_name(who)} answers when you say \"ask\"." } else { "I could not save that." }, false)
+        .Answerer(who) => if who == "mac" && !has_model(a) {
+            set_writer(mut a, "mac")
+        } else {
+            say(if set(a, "ask", who) { "From now on, ${who_name(who)} answers when you say \"ask\"." } else { "I could not save that." }, false)
+        }
         .Private(rest) => private_wish(mut a, rest)
         .CopyLast => {
             if a.last.len() == 0 {
@@ -904,6 +1053,10 @@ priv fn read_words(mut a: App, words: str) needs { Mac } {
     }
     say(words, false)
     a.said = words.clone()
+    if !has_model(a) {
+        say("${words}\n\nTap ${key_text(keys_of(settings(a), 5))} to ask this or keep it as a task.", false)
+        return
+    }
     if words.len() <= MAX_GUESS_BYTES && !has_long_number(words) { start_work(mut a, Job.Guess, GUESS_RULES, guess_talk(words)) }
 }
 
@@ -933,7 +1086,11 @@ priv fn open_menu(mut a: App, field: str) needs { Mac } {
 }
 
 /// Who answers a plain question.
-priv fn usual(a: App) -> str needs { Mac } { setting(settings(a), "ask") }
+priv fn usual(a: App) -> str needs { Mac } {
+    let who = setting(settings(a), "ask")
+    if is_online(who) || has_model(a) { return who }
+    writer(a)
+}
 
 priv fn meaning(a: App, words: str) -> Ask needs { Mac } {
     let ask = understand(words)
@@ -1036,6 +1193,18 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         let meant = a.guess.clone()
         remember(a, said, meant)
         let _ = obey(mut a, meant)
+        return
+    }
+    if run == "=no" {
+        let _ = step(mut a.s, Event.Escape, Mac.now_ms())
+        Mac.hide()
+        return
+    }
+    if run == "=fix" {
+        a.sure = true
+        say("Fixing…", false)
+        fix_with(mut a)
+        a.sure = false
         return
     }
     if run.starts_with("=mac ") {
@@ -1268,7 +1437,7 @@ priv fn perform(act: Act, mut a: App) needs { Mac } {
                 say(FITNESS_SETUP, false)
                 time_to_read(mut a.s, 700)
             }
-            .Fix => say("The local model did not answer. Your text is unchanged.", false)
+            .Fix => say("${who_name(writer(a))} did not answer. Your text is unchanged.", false)
             .Answer => say("${who_name(a.who)} did not answer.", false)
             .Count => next_account(mut a)
             .Usage => {
@@ -1437,6 +1606,8 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
         perform(act, mut a)
         maybe_nudge(mut a)
         maybe_back_up(mut a)
+        watch_fetch(mut a)
+        first_choice(mut a)
         if a.worked_ms > 0 && a.s.phase != Phase.Working && Mac.now_ms() - a.worked_ms > REST_MS {
             a.worked_ms = 0
             Mac.rest()

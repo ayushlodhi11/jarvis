@@ -6,7 +6,8 @@ Hold **⌃Space**, say what you need, let go. NudgeOS does it.
 
 A small Mac app for people who would rather talk than click. It fixes your writing, types what you say, keeps your tasks, asks an AI, shows your AI usage, nudges you to move in the morning, and keeps private things behind your fingerprint.
 
-- **Your voice stays on your Mac.** Speech, fixing text and answers run on local models.
+- **Your voice stays on your Mac.** Speech is always turned into words on your Mac.
+- **You pick who writes.** A local model on your Mac (private, 2.7 GB), or your own Claude or Codex (online, no download).
 - **No account, no server, no tracking.**
 - **What you save in Private never goes to any AI.** Questions that look private are stopped or need a key press first, but that check cannot catch everything.
 - **Written in [Blood](https://github.com/anomalyco/blood)**, with a small Objective-C part for macOS.
@@ -15,13 +16,13 @@ A small Mac app for people who would rather talk than click. It fixes your writi
 
 ## Install
 
-You need a Mac with an Apple chip, macOS 15 or newer and about 5 GB free. Paste this in Terminal:
+You need a Mac with an Apple chip, macOS 15 or newer and 1 GB free (4 GB more for the local writing model). Paste this in Terminal:
 
 ```bash
 curl -fsSL https://github.com/ayushlodhi11/nudgeos/releases/latest/download/install.sh | zsh
 ```
 
-It downloads the [latest release](https://github.com/ayushlodhi11/nudgeos/releases/latest) and two local models (3.5 GB, once), checks each file, signs the app for your Mac and opens it. No password, no `sudo`. Run it again to update. You can [read the script](scripts/install.sh) first.
+It downloads the [latest release](https://github.com/ayushlodhi11/nudgeos/releases/latest) and the speech model (0.7 GB, once), checks each file, signs the app for your Mac and opens it. Then the app asks who should fix your text and answer. No password, no `sudo`. Run it again to update. You can [read the script](scripts/install.sh) first.
 
 Then hold **⌃Space** and say "help".
 
@@ -83,6 +84,8 @@ Nothing, unless you ask for it:
 | You say | What leaves your Mac |
 |---|---|
 | "ask Claude…" or "ask Codex…" | your question |
+| fixing text, after you connect Claude or Codex | the text you asked it to fix |
+| picking the local model | nothing about you: it downloads from Hugging Face |
 | "my usage" | a request to Claude for your own limits |
 | "my fitness" | a request to Claude, which reads your GoRun challenges and Strava activities |
 | "code for…" | whatever 1Password's own tool sends |
