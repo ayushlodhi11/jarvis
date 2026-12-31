@@ -3,7 +3,7 @@ namespace jarvis
 test "only the name wakes it" {
     assert called("Jarvis, set my reminder.", "Jarvis", 0, false) == Called.Words("set my reminder")
     assert called("Hey Jarvis!", "Jarvis", 0, false) == Called.Name
-    assert called("Jervis what's next?", "Jarvis", 0, false) == Called.Words("what's next")
+    assert called("Jervis what's next?", "Jarvis", 0, false) == Called.Words("what's next?")
     assert called("I told Jarvis to stop", "Jarvis", 0, false) == Called.No
     assert called("Jarvison called", "Jarvis", 0, false) == Called.No
     assert called("the meeting is at five", "Jarvis", 0, false) == Called.No
@@ -55,7 +55,7 @@ test "other talk in the room is not added" {
 }
 
 test "a sentence that is not over" {
-    assert is_hanging("add a task to call the") && is_hanging("Remind me to") && is_hanging("add a task")
+    assert is_hanging("add a task to call the") && is_hanging("new task") && is_hanging("take a note") && !is_hanging("new task buy milk") && is_hanging("Remind me to") && is_hanging("add a task")
     assert !is_hanging("add a task, call the bank") && !is_hanging("my tasks")
 }
 
@@ -141,4 +141,39 @@ test "shortcuts from a backup ask again" {
 test "7 30 pm" {
     assert plain_clock("Call at 7 30 pm") == "Call at 7:30 pm" && plain_clock("five thirty pm") == "5:30 pm" && plain_clock("at 7 30") == "at 7:30"
     assert plain_clock("Buy 3 50 pound bags") == "Buy 3 50 pound bags" && plain_clock("call 5 30") == "call 5 30" && plain_clock("at 7 90 pm") == "at 7 90 pm"
+}
+
+test "talk in a person's own words is understood after the name" {
+    for said in ["I need to buy milk tomorrow", "Don't let me forget to buy milk tomorrow", "can you add buy milk to my tasks for tomorrow", "put buy milk on my list for tomorrow", "Please remind me tomorrow to buy milk", "tomorrow remind me to buy milk"] {
+        match understand(as_meant(said)) {
+            .Add(t) => assert std.text.ascii_lower_str(t) == "buy milk tomorrow"
+            _ => assert false
+        }
+    }
+    assert understand(as_meant("what is the capital of France")) == Ask.Question("", "what is the capital of France")
+    assert understand(as_meant("write down that the demo went well")) == Ask.Keep("note", "the demo went well")
+    assert understand(as_meant("my tasks")) == Ask.List && understand(as_meant("What is Max saying?")) == Ask.Look("What is Max saying")
+    assert as_meant("set a reminder for 5:30 pm to call mum") == "remind me to call mum 5:30 pm"
+    assert as_meant("At 5:30 pm remind me to call mum") == "remind me to call mum at 5:30 pm"
+    assert as_meant("add a task called the bank") == "add a task call the bank" && as_meant("add a task called buy milk") == "add a task buy milk"
+    assert as_meant("is great at this") == "is great at this" && as_meant("is it late in Tokyo?") == "ask is it late in Tokyo"
+    assert as_meant("the weather is nice") == "the weather is nice"
+    assert as_meant("add a task to go to the bank") == "add a task to go to the bank"
+}
+
+test "a sentence cut off by a pause waits for its end" {
+    assert is_hanging(as_meant("added task two")) && is_hanging(as_meant("remind me too")) && is_hanging("add a task to call the") && is_hanging("new task") && is_hanging("take a note") && !is_hanging("new task buy milk")
+}
+
+test "words of the trade" {
+    assert tech_words("how do I undo a JIT commit") == "how do I undo a git commit" && tech_words("ask Dave Oops about it") == "ask DevOps about it"
+    assert tech_words("get hubcaps for the car") == "get hubcaps for the car" && tech_words("check the postgers index") == "check the Postgres index"
+    assert plain_clock("At six P.") == "At six pm" && plain_clock("look at a") == "look at a"
+    assert plain_clock("call at 5.30pm") == "call at 5:30 pm" && plain_clock("ship version 5.30 today") == "ship version 5.30 today"
+}
+
+test "a bent name still wakes it, other words do not" {
+    for w in ["Jarvers", "Jarlvis", "Jarvus", "Jarvice"] { assert called("${w}, my tasks", "Jarvis", 0, false) == Called.Words("my tasks") }
+    for w in ["Jargon", "Jardin", "Jarrid", "Jarred", "Jarring", "Jars", "Travis", "Harvest", "Java", "Service"] { assert called("${w}, my tasks", "Jarvis", 0, false) == Called.No }
+    assert called("Jarvers, my tasks", "Ziggy", 0, false) == Called.No
 }

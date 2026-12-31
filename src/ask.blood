@@ -69,6 +69,8 @@ pub enum Ask {
     Tour
     /// A voice recording: "start", "stop", or "list".
     Record(str)
+    /// One look at the screen, and what to say about it.
+    Look(str)
 }
 
 /// Longest text sent to the model in one go.
@@ -172,7 +174,7 @@ pub fn understand(heard: str) -> Ask {
             if cmd == "${verb} ${what}" { return Ask.FixCopied }
         }
     }
-    for what in ["what's next", "whats next", "what is next", "next task", "my tasks", "my task", "show my tasks", "show tasks", "list my tasks", "show my task", "what are my tasks", "my to do list", "my to-do list", "my to dos", "my to-dos", "show my to do list", "tasks", "show me my tasks", "my list", "show my list", "what is on my list", "what's on my list", "whats on my list", "to do", "todo", "todos", "to dos", "what should i do next", "what do i do next"] {
+    for what in ["what's next", "whats next", "what is next", "next task", "my tasks", "my task", "show my tasks", "show tasks", "list my tasks", "show my task", "what are my tasks", "my to do list", "my to-do list", "my to dos", "my to-dos", "show my to do list", "tasks", "show me my tasks", "my list", "show my list", "what is on my list", "what's on my list", "whats on my list", "to do", "todo", "todos", "to dos", "what should i do next", "what do i do next", "what do i have to do", "what do i have to do today", "what do i need to do", "what do i need to do today", "what is left to do", "what's left to do", "what's left", "whats left", "what do i have today", "what's on my plate", "read my tasks", "tell me my tasks", "open my tasks", "do i have any tasks"] {
         if cmd == what { return Ask.List }
     }
     for what in ["my day", "today", "show my day", "my today", "what did i do today", "what did i do", "what have i done today", "what i did today", "what i did", "daily update", "my update", "my updates", "standup", "stand up", "stand-up"] { if cmd == what { return Ask.Day("") } }
@@ -290,6 +292,10 @@ pub fn understand(heard: str) -> Ask {
     for what in ["recent", "recents", "my recent", "history", "my history", "what did i ask"] { if cmd == what { return Ask.Recent } }
     for what in ["record", "start recording", "record this", "record a voice note", "voice note", "new voice note", "take a voice note", "record a voice memo"] { if cmd == what { return Ask.Record("start") } }
     for what in ["stop recording", "end recording", "finish recording"] { if cmd == what { return Ask.Record("stop") } }
+    match look_ask(heard) {
+        .Some(q) => return Ask.Look(q)
+        .None => ()
+    }
     for what in ["my recordings", "recordings", "show my recordings", "voice notes", "my voice notes"] { if cmd == what { return Ask.Record("list") } }
     match after(heard, ["login code for", "code for", "otp for", "the code for", "get the code for"]) {
         // A site has a short name. "Code for the login page is broken" is talk.

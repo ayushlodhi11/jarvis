@@ -3,7 +3,8 @@
 namespace jarvis
 
 /// id, version, name, what it is, and what "Try it" types.
-pub const NEWS: [[str; 5]; 10] = [
+pub const NEWS: [[str; 5]; 11] = [
+    ["look", "0.10", "I can look at your screen", "\"What is Max saying?\" or \"explain this error\". One look when you ask, read on this Mac, then forgotten.", "look at my screen"],
     ["name", "0.9", "My new name: Jarvis", "I was called NudgeOS. Everything you had is still here, and the keys are the same.", "help"],
     ["sync", "0.8", "All your Macs the same", "Tasks, notes, nudges and shortcuts, live on every Mac. Through your Wi-Fi and your own drive, locked with your password.", "set up sync"],
     ["jarvis", "0.7", "Talk without keys (beta)", "Say \"Jarvis, my tasks\" and no key is needed. Heard on this Mac only. \"Not you\" sends me away.", "listening"],

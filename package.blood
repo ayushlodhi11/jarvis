@@ -13,7 +13,7 @@ Package {
             c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
             libs: ["transcribe", "ggml", "ggml-cpu", "ggml-metal", "ggml-base", "c++", "m"]
             ld_flags: ["-Lvendor/transcribe/lib"]
-            frameworks: ["AppKit", "AVFoundation", "Accelerate", "Carbon", "Foundation", "LocalAuthentication", "Metal", "MetalKit", "Network", "PDFKit", "QuartzCore", "Security", "ServiceManagement", "Vision", "WebKit"]
+            frameworks: ["AppKit", "AVFoundation", "Accelerate", "Carbon", "Foundation", "LocalAuthentication", "Metal", "MetalKit", "Network", "PDFKit", "QuartzCore", "ScreenCaptureKit", "Security", "ServiceManagement", "Vision", "WebKit"]
         }
     }
 }

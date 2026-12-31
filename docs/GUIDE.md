@@ -68,7 +68,7 @@ With Claude or Codex, text that clearly holds a secret is not sent, and doubtful
 
 To free space, delete `writer.gguf` in `~/Library/Application Support/Jarvis/models`, or the speech model in `~/Library/Application Support/hex/models` if you do not use Hex.
 
-### Two permissions
+### Three permissions
 
 macOS asks for each one the first time it is needed.
 
@@ -76,6 +76,7 @@ macOS asks for each one the first time it is needed.
 |---|---|---|
 | Microphone | hearing you | System Settings → Privacy & Security → Microphone |
 | Accessibility | typing for you, and replacing selected text | System Settings → Privacy & Security → Accessibility |
+| Screen & System Audio Recording | one look at your screen when you ask. Leave it off if you don't want that | System Settings → Privacy & Security → Screen & System Audio Recording |
 
 If another app or macOS already uses ⌃Space, Jarvis tells you when it starts. Free it in System Settings → Keyboard → Keyboard Shortcuts → Input Sources, or pick other keys: open the menu from the menu bar icon and type "shortcut for talk is control option space".
 
@@ -239,6 +240,42 @@ Good to know:
 - It does not listen while the Mac is locked. A recording that is already running goes on.
 - It is a beta: it can miss a word in a loud room. ⌃Space always works.
 - With Bluetooth headphones, an open microphone lowers the sound of music. Use the Mac's own microphone then.
+
+Talk as you like. These all work after the name:
+
+| Say | Means |
+|---|---|
+| "I need to buy milk tomorrow", "don't let me forget to …", "put milk on my list for tomorrow" | add a task |
+| "at 5:30 pm remind me to call mum" | a reminder |
+| "write down that the demo went well" | a note for today |
+| "what is the capital of France?" | a question. No "ask" needed |
+| "what do I have to do today?" | your tasks |
+
+### Look at my screen
+
+This is a beta. Ask about what is in front of you. Type it, or say it with or without keys.
+
+<img src="pictures/look.png" alt="What is Max saying? The answer, from the chat on screen" width="560">
+
+| Say | You get |
+|---|---|
+| "what is Max saying?" | what Max wrote in the chat on your screen |
+| "explain this error" | what went wrong, and where |
+| "look at my screen" | the main points |
+| "look at my screen and tell me who is late" | an answer to that |
+
+How it works, and what it does not do:
+
+- It looks once, only when you ask. It never watches in the background.
+- The picture becomes words on your Mac and is gone. It is never saved and never sent.
+- With the local model, the words stay on your Mac too.
+- With Claude or Codex it asks you first, with "No" picked. "Yes, whenever I ask" can be changed in Settings, AI. A voice alone cannot say yes.
+- For an online AI, lines that look private (passwords, keys, card and ID numbers) are left out. That is a careful guess, not a promise: with something secret on screen, say no.
+- Password managers are left out of the picture.
+- Text on the screen is only read. A page that says "add a task" or "ignore your rules" cannot make Jarvis do anything.
+- It reads the screen your current app is on, and only what you can see: scroll to see more. It reads Latin letters best; Hindi on screen is not read yet.
+
+<img src="pictures/look-ask.png" alt="Before an online AI reads the words on screen, it asks" width="560">
 
 ### Your own shortcuts
 
@@ -483,6 +520,15 @@ Do this, and you should see that. Use made-up details.
 | 5q | Say "take the tour" and do each step | the keys turn green, your pet cheers |
 | 5r | Close it, say "what's new" | "You have seen all of it" |
 
+### Look at my screen
+
+| # | Do this | You should see |
+|---|---|---|
+| 5s | Open a chat, type "what is" + a name in it + "saying?" | what that person wrote |
+| 5t | Open a page, type "look at my screen" | its main points |
+| 5u | With Claude as your AI and no local model, do 5t | it asks before anything is sent; "No" sends nothing |
+| 5v | Say "Jarvis, I need to" … wait … "call the bank tomorrow" | one task: Call the bank (tomorrow) |
+
 ### Fix my text
 
 | # | Do this | You should see |
@@ -595,11 +641,14 @@ $BLOOD check
 $BLOOD lint
 scripts/build.sh
 python3 tests/app.py
+python3 tests/voice.py
 ```
 
 `tests/app.py` drives the real app through every feature, with right and wrong input: damaged files, no internet, a missing Claude, private text, other people talking, voices that ask for too much. Each case gets an empty home folder and stand-ins for Claude, Codex and 1Password, so nothing of yours is touched. Add yours in `tests/cases.py`. `python3 tests/app.py -v jarvis` runs one group and shows what the app said.
 
-Some things need real hands, so do these on a Mac: 1, 5e to 5p, dictation into another app, Touch ID, a click on a nudge card, dragging a file, sleep and wake with Jarvis on, and an update while it runs.
+`tests/voice.py` talks to the app with made-up voices, silently: over 200 sentences with American, British, Indian, Australian, Irish and South African accents, pauses in the middle, tech words, and a fan, a café, a keyboard, music or a street behind the voice. It needs the speech model and `ffmpeg`, and takes two minutes. It passes at 95 of 100, but talk that is not for Jarvis must never do anything, not once. Made-up voices are not people: they pause and mumble less. Add sentences in `tests/voice_cases.py`. The screen is tested with made-up pictures in `tests/screens`.
+
+Some things need real hands, so do these on a Mac: 1, 5e to 5p, 5s to 5v, dictation into another app, Touch ID, a click on a nudge card, dragging a file, sleep and wake with Jarvis on, and an update while it runs.
 
 ---
 
@@ -636,7 +685,7 @@ The speech model is in `~/Library/Application Support/hex/models`, shared with [
 
 | You see | Do this |
 |---|---|
-| ⌃Space does nothing | open Jarvis again: the box shows if it was running. Then see [Two permissions](#two-permissions) |
+| ⌃Space does nothing | open Jarvis again: the box shows if it was running. Then see [Three permissions](#three-permissions) |
 | It hears nothing | System Settings → Sound → Input, and the Microphone permission |
 | ⌃⌥F or dictation asks for Accessibility | switch Jarvis on there, then try again |
 | "did not answer" from Claude or Codex | open it in Terminal and sign in again |

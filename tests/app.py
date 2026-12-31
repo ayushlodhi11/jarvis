@@ -73,6 +73,7 @@ def run(c, top):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(t if isinstance(t, bytes) else t.encode())
     tools_in(home, c["tools"])
+    if c.get("setup"): c["setup"](home)
     env = {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "PATH": "/usr/bin:/bin", "JARVIS_TEST_UPDATE": "file:///nowhere", "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
     env.update({k: v.replace("~", str(home)) for k, v in c["env"].items()})
     bad = []

@@ -22,12 +22,16 @@ pub fn called(said: str, name: str, waiting: u64, typing: bool) -> Called {
     let s = bare(said.replace("’", "'"))
     for hello in ["hey ", "hi ", "ok ", "okay "] { if std.text.ascii_lower_str(s).starts_with(hello) { s = bare(s[hello.len()..s.len()]) } }
     let low = std.text.ascii_lower_str(s)
-    for n in names(name) {
+    let known = names(name)
+    let first = bare(low.split(" ")[0])
+    if known.contains("jarvis") && is_nearly(first) { known.push(first) }
+    for n in known {
         if low == n { return Called.Name }
         if !low.starts_with(n) || !is_space_or_mark(low.byte(n.len())) { continue }
         let rest = bare(s[n.len()..s.len()])
         if rest.len() == 0 { return Called.Name }
-        return order(rest)
+        // The question mark tells "is it late?" from talk about it.
+        return order(if said.trim().ends_with("?") { "${rest}?" } else { rest })
     }
     if typing {
         for w in ["stop typing", "stop dictation", "stop dictating"] { if norm(s) == w { return Called.Typing(false) } }
@@ -46,6 +50,29 @@ priv fn order(rest: str) -> Called {
     for t in ["start typing", "starts typing", "started typing", "type", "type this", "start dictation", "start dictating", "dictate", "take dictation", "dictation on"] { if w == t { return Called.Typing(true) } }
     for t in ["stop typing", "stop dictation", "stop dictating", "dictation off"] { if w == t { return Called.Typing(false) } }
     Called.Words(rest.clone())
+}
+
+/// Noise bends the name: "Jarvers", "Jarlvis". At most two letters off, and it starts right.
+priv fn is_nearly(w: str) -> bool {
+    if w.len() < 6 || w.len() > 8 || !w.starts_with("jar") || !w.contains("v") || w.starts_with("jarvis") { return false }
+    for b in 0..w.len() { if w.byte(b) < 97 || w.byte(b) > 122 { return false } }
+    let name = "jarvis"
+    let row: Vec<u64> = Vec.new()
+    for i in 0..7 { row.push(i) }
+    for i in 0..w.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..6 {
+            let up = row[j + 1]
+            let same: u64 = if w.byte(i) == name.byte(j) { 0 } else { 1 }
+            let best = corner + same
+            if up + 1 < best { best = up + 1 }
+            if row[j] + 1 < best { best = row[j] + 1 }
+            corner = up
+            row[j + 1] = best
+        }
+    }
+    row[6] <= 2
 }
 
 /// How speech to text may write the name.
@@ -83,21 +110,131 @@ pub fn is_whole(ask: Ask) -> bool {
 /// How a "Jarvis, add a task" is sometimes written down.
 pub fn mended(said: str) -> str {
     let low = std.text.ascii_lower_str(said)
-    for wrong in ["ada task", "ad a task", "at a task", "other task", "had a task"] { if low.starts_with(wrong) { return "add a task${said[wrong.len()..said.len()]}" } }
+    for wrong in ["ada task", "ad a task", "at a task", "other task", "had a task", "added task", "added a task", "add the task", "at the task"] { if low.starts_with(wrong) { return "add a task${said[wrong.len()..said.len()]}" } }
     said.clone()
 }
 
+/// The last word of a sentence cut off by a pause: "add a task to" is written "add a task two".
+priv fn cut_off(said: str) -> str {
+    let n = norm(said)
+    for lead in ["add a task", "add task", "new task", "remind me", "set a reminder"] { for w in ["two", "too", "2", "to"] { if n == "${lead} ${w}" { return "${lead} to" } } }
+    said.clone()
+}
+
+/// What somebody means who talks to it by name, as the sentence the rest of the app knows. Only for words after the
+/// name: typed, "I need to go" may be a text to correct.
+pub fn as_meant(heard: str) -> str {
+    let start = bare(heard)
+    for hum in ["uh ", "um ", "so ", "well ", "okay ", "uh, ", "um, ", "so, ", "well, ", "okay, "] { if std.text.ascii_lower_str(start).starts_with(hum) { start = bare(start[hum.len()..start.len()]) } }
+    let said = tech_words(cut_off(mended(start)))
+    let low = std.text.ascii_lower_str(said)
+    for polite in ["can you please ", "could you please ", "can you ", "could you ", "would you ", "please ", "i want you to ", "i'd like you to "] {
+        if low.starts_with(polite) {
+            let rest = as_meant(said[polite.len()..said.len()])
+            return if understand(rest) == Ask.Words { said } else { rest }
+        }
+    }
+    // "At 5:30 pm remind me to call mum", "tomorrow remind me to pay".
+    for mark in [" remind me to ", " remind me that "] {
+        let at = low.split(mark)[0].len()
+        if at < low.len() && only_when(said[0..at]) { return "remind me to ${said[(at + mark.len())..said.len()]} ${std.text.ascii_lower_str(bare(said[0..at]))}" }
+    }
+    for lead in ["don't let me forget to ", "dont let me forget to ", "don't let me forget the ", "help me remember to ", "make sure i ", "remember to ", "i need to ", "i have to ", "i've got to ", "i must ", "i should ", "we need to ", "we have to ", "put it on my list to "] {
+        if !low.starts_with(lead) { continue }
+        let rest = said[lead.len()..said.len()].clone()
+        let first = norm(rest).split(" ")[0].clone()
+        // "I need to know why" asks something.
+        if first == "know" || first == "understand" || first == "ask" && is_question(rest[(if rest.len() > 4 { 4 } else { 0 })..rest.len()]) { return "ask ${rest}" }
+        return "add a task ${rest}"
+    }
+    for lead in ["write down that ", "write down ", "make a note that ", "make a note of ", "make a note ", "write this down ", "keep in mind that "] { if low.starts_with(lead) { return "note ${bare(said[lead.len()..said.len()])}" } }
+    // "Put milk on my list for tomorrow": the day may come after the list.
+    for lead in ["add ", "put "] {
+        if !low.starts_with(lead) { continue }
+        for list in [" to my tasks ", " to my task list ", " to my list ", " to my to-do list ", " to my to do list ", " on my list ", " on my task list ", " on my to-do list ", " on my to do list "] {
+            let at = low.split(list)[0].len()
+            if at >= low.len() || at < lead.len() { continue }
+            let when = said[(at + list.len())..said.len()].clone()
+            if std.text.ascii_lower_str(when).starts_with("for ") { when = when[4..when.len()].clone() }
+            if only_when(when) { return "add a task ${bare(said[lead.len()..at])} ${when}" }
+        }
+    }
+    let ask = understand(said)
+    match ask {
+        // "A reminder for 5:30 pm to call mum", "remind me tomorrow to buy milk".
+        .Add(body) => {
+            let b = std.text.ascii_lower_str(body)
+            let at = b.split(" to ")[0].len()
+            if at < b.len() {
+                let when = body[0..at].clone()
+                if b.starts_with("for ") { when = when[4..when.len()].clone() }
+                if only_when(when) { return "${if norm(said).contains("remind") { "remind me to" } else { "add a task" }} ${body[(at + 4)..body.len()]} ${std.text.ascii_lower_str(when)}" }
+            }
+            // "Add a task, call the bank" is often written "add a task called the bank".
+            if b.starts_with("called ") {
+                let rest = body[7..body.len()].clone()
+                let next = norm(rest).split(" ")[0].clone()
+                for w in ["the", "my", "him", "her", "them", "a", "mum", "mom", "dad"] { if next == w { return "add a task call ${rest}" } }
+                return "add a task ${rest}"
+            }
+            said
+        }
+        .Words => if is_question(said) && (heard.trim().ends_with("?") || !is_either(said)) { "ask ${said}" } else { said }
+        _ => said
+    }
+}
+
+/// "Is", "has", "will": without a question mark this is talk about it, "Jarvis is great at this".
+priv fn is_either(said: str) -> bool {
+    let first = norm(said).split(" ")[0].clone()
+    for w in ["is", "are", "was", "were", "am", "has", "have", "had", "does", "do", "did", "will", "would", "can", "could", "should"] { if first == w { return true } }
+    false
+}
+
+/// Words of the trade that speech to text often gets wrong, where the wrong ones mean nothing beside them.
+pub fn tech_words(said: str) -> str {
+    let out = " ${said} "
+    for p in [["jit commit", "git commit"], ["jit rebase", "git rebase"], ["jit push", "git push"], ["jit pull", "git pull"], ["jit merge", "git merge"], ["jit branch", "git branch"], ["get rebase", "git rebase"], ["get hub", "GitHub"], ["git hub", "GitHub"], ["dev ops", "DevOps"], ["dave ops", "DevOps"], ["dave oops", "DevOps"], ["post gres", "Postgres"], ["postgress", "Postgres"], ["postgers", "Postgres"], ["postgrace", "Postgres"], ["cooper netties", "Kubernetes"], ["cuber netties", "Kubernetes"], ["cuban needs deployment", "Kubernetes deployment"], ["cuban eats deployment", "Kubernetes deployment"], ["web hook", "webhook"], ["web hooks", "webhooks"], ["o auth", "OAuth"], ["jason schema", "JSON schema"], ["jason file", "JSON file"], ["read this cache", "Redis cache"], ["reddis", "Redis"], ["terra form", "Terraform"], ["a w s", "AWS"], ["c i pipeline", "CI pipeline"], ["see i pipeline", "CI pipeline"], ["pull requests", "pull requests"]] {
+        let i: u64 = 0
+        while i < 4 {
+            i += 1
+            let low = std.text.ascii_lower_str(out)
+            let at = low.split(" ${p[0]}")[0].len()
+            let end = at + 1 + p[0].len()
+            if at >= low.len() || out[(at + 1)..end] == p[1] || !(is_space_or_mark(low.byte(end))) { break }
+            out = "${out[0..(at + 1)]}${p[1]}${out[end..out.len()]}"
+        }
+    }
+    out.trim().clone()
+}
+
 /// "6 p.m." is "6 pm" everywhere after this.
-priv fn dotless(said: str) -> str { said.replace("to morrow", "tomorrow").replace("To morrow", "Tomorrow").replace("p.m.", "pm").replace("a.m.", "am").replace("p.m", "pm").replace("a.m", "am").replace("P.M.", "pm").replace("A.M.", "am") }
+priv fn dotless(said: str) -> str { said.replace("to day", "today").replace("to morrow", "tomorrow").replace("To morrow", "Tomorrow").replace("p.m.", "pm").replace("a.m.", "am").replace("p.m", "pm").replace("a.m", "am").replace("P.M.", "pm").replace("A.M.", "am") }
+/// "5.30 pm" and "5.30pm" are "5:30 pm". "Version 5.30" stays.
+priv fn pointed(w: str, next: str) -> str {
+    let low = std.text.ascii_lower_str(w)
+    let after = std.text.ascii_lower_str(bare(next))
+    let half = if low.ends_with("am") || low.ends_with("pm") { low[(low.len() - 2)..low.len()].clone() } else if after == "am" || after == "pm" { "" } else { "no" }
+    if half == "no" { return w.clone() }
+    let t = if half.len() > 0 { low[0..(low.len() - 2)].clone() } else { low }
+    let p = t.split(".")
+    if p.len() == 2 && two_digits(p[0]) && p[1].len() == 2 && two_digits(p[1]) && long_number(p[0]) <= 12 && long_number(p[1]) < 60 { "${p[0]}:${p[1]}${if half.len() > 0 { " ${half}" } else { "" }}" } else { w.clone() }
+}
 /// A voice writes "7 30 pm" or "five thirty pm" for 7:30 pm.
 pub fn plain_clock(said: str) -> str {
     let w = dotless(said).split(" ")
     let out = ""
     let i: u64 = 0
     while i < w.len() {
-        let one = w[i].clone()
+        let one = pointed(w[i], if i + 1 < w.len() { w[i + 1] } else { "" })
         let h = hour_said(one)
         let next = if i + 1 < w.len() { std.text.ascii_lower_str(w[i + 1]) } else { "" }
+        // The end of "p.m." is easily lost: "at six P."
+        if h >= 1 && h <= 12 && i > 0 && std.text.ascii_lower_str(w[i - 1]) == "at" && i + 2 == w.len() && (next == "p" || next == "p." || next == "a" || next == "a.") {
+            out.push(" ${one} ${if next.starts_with("p") { "pm" } else { "am" }}")
+            i += 2
+            continue
+        }
         let third = if i + 2 < w.len() { std.text.ascii_lower_str(bare(w[i + 2])) } else { "" }
         let m = if bare(next).len() == 2 && two_digits(bare(next)) { bare(next) } else if bare(next) == "fifteen" { "15" } else if bare(next) == "thirty" { "30" } else if bare(next) == "forty-five" { "45" } else { "" }
         let at = i > 0 && std.text.ascii_lower_str(w[i - 1]) == "at"
@@ -128,10 +265,13 @@ pub fn asked_again(file: str) -> str {
 
 /// The sentence stops in the middle: "add a task to call the". Then the rest is still coming.
 pub fn is_hanging(said: str) -> bool {
-    if is_whole(understand(said)) { return false }
+    let ask = understand(said)
+    if is_whole(ask) { return false }
+    // "New task" and "note" with nothing after them: the thing itself comes after the pause.
+    if ask == Ask.Add("") || ask == Ask.Keep("note", "") || ask == Ask.Keep("quote", "") { return true }
     let w = norm(said).split(" ")
     let last = w[w.len() - 1].clone()
-    for h in ["to", "the", "a", "an", "at", "on", "by", "for", "and", "with", "my", "about", "in", "of", "from", "or", "that", "every", "add", "um", "uh"] { if last == h { return true } }
+    for h in ["to", "the", "a", "an", "at", "on", "by", "for", "and", "with", "my", "about", "in", "of", "from", "or", "that", "every", "add", "put", "set", "said", "um", "uh"] { if last == h { return true } }
     norm(said) == "add a task" || norm(said) == "remind me" || norm(said) == "ask" || norm(said) == "note"
 }
 

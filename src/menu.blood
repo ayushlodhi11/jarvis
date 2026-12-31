@@ -87,6 +87,7 @@ pub fn what_it_does(ask: Ask, usual: str, today: i64) -> str {
         .Done(t) => if t.len() > 0 { "Finish: ${t}" } else { "" }
         .Question(who, q) => ask_line(if who.len() > 0 { who } else { usual.clone() }, q)
         .Code(site) => "Login code for ${site}"
+        .Look(_) => "Look at my screen"
         .Always(how) => if how == "on" { "Listen all the time" } else if how == "off" { "Stop listening all the time" } else if how == "type" { "Type everything I say" } else { "Always listening" }
         .WakeName(name) => "Wake me with \"${name}\""
         .MakeQuick(q) => if q.len() > 0 { "New shortcut: ${q}" } else { "My shortcuts" }

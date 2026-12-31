@@ -8,6 +8,7 @@
 #import <Network/Network.h>
 #import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <Vision/Vision.h>
@@ -21,7 +22,7 @@
 #include <sys/un.h>
 #include "transcribe.h"
 
-enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER, EV_HEARD, EV_TAPED, EV_EARLY, EV_SET, EV_SETTINGS, EV_LIVE, EV_TOUR, EV_AWAY };
+enum { EV_TICK, EV_DOWN, EV_UP, EV_ESC, EV_READY, EV_FAILED, EV_TEXT, EV_NO_TEXT, EV_ANSWER, EV_NO_ANSWER, EV_CHOSEN, EV_DICTATE, EV_SHORTCUT, EV_TYPED = 17, EV_OPEN, EV_HELP, EV_POKE, EV_ATTACH, EV_DID, EV_LATER, EV_CARD_DID, EV_CARD_LATER, EV_HEARD, EV_TAPED, EV_EARLY, EV_SET, EV_SETTINGS, EV_LIVE, EV_TOUR, EV_AWAY, EV_LOOKED };
 #define RATE 16000
 #define MAX_SAMPLES (RATE * 181)
 #define MIN_SAMPLES (RATE / 5)
@@ -105,6 +106,10 @@ int64_t nos_minute(void);
 uint64_t nos_ears(uint64_t on);
 uint64_t nos_overheard(uint8_t *out, size_t cap);
 uint64_t nos_test_room(const uint8_t *path, size_t n, uint64_t live);
+uint64_t nos_look(void);
+uint64_t nos_hears(void);
+uint64_t nos_may_look(uint64_t ask);
+uint64_t nos_seen(uint8_t *out, size_t cap);
 uint64_t nos_early(uint8_t *out, size_t cap);
 void nos_early_took(void);
 uint64_t nos_since_voice(void);
@@ -1797,9 +1802,10 @@ static NSString *tape_path;
 static float ear[EAR_MAX + PRE], before[PRE];
 static size_t ear_n, before_n, still;
 static float hush = 0.003f;     // how loud this room is when nobody speaks
+static float top;              // how loud this voice is
 static bool talking;
 #define EARLY (RATE / 5)        // 0.2 s of quiet: look at the words already
-#define PAUSE (RATE / 2)        // 0.5 s: that was the end of it
+#define PAUSE (RATE * 6 / 10)   // 0.6 s: that was the end of it
 static int hearing;             // pieces waiting for the speech engine
 
 static void ear_drop(void) {
@@ -1848,6 +1854,7 @@ static void ear_send(bool early) {
         bool old = early && turn != mine;
         pthread_mutex_unlock(&lock);
         if (!got && !old) got = to_words(copy, n);
+        if (test_board && getenv("JARVIS_TEST_HEARD")) fprintf(stderr, "(heard%s, %.1f s) %s\n", early ? " early" : "", n / (double)RATE, got.UTF8String ?: "");
         memset(copy, 0, n * sizeof(float));
         free(copy);
         pthread_mutex_lock(&lock);
@@ -1883,16 +1890,36 @@ void nos_early_took(void) {
     pthread_mutex_unlock(&lock);
 }
 
+// Pieces of talk that are not words yet.
+uint64_t nos_hears(void) {
+    pthread_mutex_lock(&lock);
+    uint64_t n = (uint64_t)MAX(hearing, 0) + overheard.count;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
 uint64_t nos_since_voice(void) { return voice_ms ? nos_now_ms() - voice_ms : 0; }
 
 // Splits the sound at pauses, 20 ms at a time. Only talk is kept, and only until it is words.
 static void ear_add(const float *p, size_t n) {
     for (size_t at = 0; at < n; at += 320) {
         size_t k = MIN((size_t)320, n - at);
+        // Rumble under 150 Hz (a fan, a car) counts little: a voice is above it.
+        static float low_y, low_x;
+        static size_t run;
         float sum = 0;
-        for (size_t i = 0; i < k; i++) sum += p[at + i] * p[at + i];
+        for (size_t i = 0; i < k; i++) {
+            low_y = 0.944f * (low_y + p[at + i] - low_x);
+            low_x = p[at + i];
+            sum += low_y * low_y;
+        }
         float loud = sqrtf(sum / k);
-        bool voice = loud > MAX(0.006f, hush * 3);
+        // While somebody talks, much quieter than they are is a pause: the fan or the next table goes on behind it.
+        bool voice = loud > MAX(0.006f, hush * 3) && !(talking && loud < top * 0.2f);
+        // Shorter than 60 ms is a click, not a voice. In a pause it takes 100 ms: a key on the keyboard does not end it.
+        run = voice ? run + 1 : 0;
+        voice = run >= (talking ? 5 : 3);
+        top = talking ? MAX(top * 0.997f, loud) : loud;
         // The room: quickly down, slowly up, so a fan that starts is soon part of it.
         hush = loud < hush ? hush * 0.9f + loud * 0.1f : MIN(hush * 1.0015f + 0.000001f, 0.05f);
         if (!talking) {
@@ -2829,6 +2856,159 @@ uint64_t nos_attached(uint8_t *out, size_t cap, uint64_t *size) {
     }
     *size = give([NSString stringWithFormat:@"%@\n%@", name, text], out, cap);
     return cut ? 4 : 0;
+}
+
+// ---- one look at the screen
+
+// The words of the last look, until they are taken. The picture itself is never kept or written anywhere.
+static NSString *seen_words;
+static uint64_t look_turn; // the newest look: an older one that comes late is dropped
+
+// Password managers and the login window are left out of the picture.
+static bool never_seen(NSString *app, NSString *name) {
+    for (NSString *p in @[@"com.1password.", @"com.agilebits.", @"com.apple.Passwords", @"com.apple.keychainaccess", @"com.bitwarden.", @"com.lastpass.", @"com.dashlane.", @"com.apple.SecurityAgent", @"com.apple.loginwindow"])
+        if ([app hasPrefix:p]) return true;
+    for (NSString *p in @[@"keepass", @"macpass", @"strongbox", @"proton pass", @"enpass", @"nordpass", @"keeper", @"1password", @"bitwarden", @"lastpass", @"dashlane", @"roboform", @"passwords", @"keychain", @"authenticator"])
+        if ([name.lowercaseString containsString:p]) return true;
+    return false;
+}
+
+// Each line belongs to the window on top at that place, so two apps side by side do not mix.
+// `windows`: {name, x, y, w, h} from the front to the back, in parts of the picture, from its top left.
+static NSString *words_of(CGImageRef img, NSArray<NSArray *> *windows) {
+    VNRecognizeTextRequest *r = [VNRecognizeTextRequest new];
+    r.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    r.usesLanguageCorrection = NO; // names and code stay as they are
+    [[[VNImageRequestHandler alloc] initWithCGImage:img options:@{}] performRequests:@[r] error:nil];
+    NSMutableArray<NSMutableArray *> *found = [NSMutableArray new];
+    for (NSUInteger i = 0; i <= windows.count; i++) [found addObject:[NSMutableArray new]];
+    for (VNRecognizedTextObservation *o in r.results) {
+        NSString *l = [o topCandidates:1].firstObject.string;
+        if (!l.length) continue;
+        CGRect b = o.boundingBox;
+        double x = CGRectGetMidX(b), y = 1 - CGRectGetMidY(b);
+        NSUInteger at = windows.count;
+        for (NSUInteger i = 0; i < windows.count; i++) {
+            CGRect w = CGRectMake([windows[i][1] doubleValue], [windows[i][2] doubleValue], [windows[i][3] doubleValue], [windows[i][4] doubleValue]);
+            if (CGRectContainsPoint(w, CGPointMake(x, y))) { at = i; break; }
+        }
+        double left = at < windows.count ? (CGRectGetMinX(b) - [windows[at][1] doubleValue]) / MAX([windows[at][3] doubleValue], 0.001) : CGRectGetMinX(b);
+        double right = at < windows.count ? (CGRectGetMaxX(b) - [windows[at][1] doubleValue]) / MAX([windows[at][3] doubleValue], 0.001) : CGRectGetMaxX(b);
+        [found[at] addObject:@[l, @(1 - CGRectGetMaxY(b)), @(left), @(right)]];
+    }
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSUInteger i = 0; i <= windows.count; i++) {
+        NSArray *lines = [found[i] sortedArrayUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+            double d = [a[1] doubleValue] - [b[1] doubleValue];
+            // The same row: from left to right.
+            return fabs(d) < 0.006 ? [a[2] compare:b[2]] : d < 0 ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        // A list on the left (channels, folders) goes to the end, so it does not cut the talk in pieces.
+        NSMutableArray *main = [NSMutableArray new], *side = [NSMutableArray new];
+        for (NSArray *l in lines) [[l[2] doubleValue] < 0.24 && [l[3] doubleValue] < 0.32 ? side : main addObject:l[0]];
+        if (side.count < 3 || main.count < 3) { side = nil; [main removeAllObjects]; for (NSArray *l in lines) [main addObject:l[0]]; }
+        if (!main.count) continue;
+        NSString *name = i < windows.count ? windows[i][0] : @"Elsewhere on the screen";
+        name = [[name componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
+        NSString *t = [NSString stringWithFormat:@"%@\n%@", name, [main componentsJoinedByString:@"\n"]];
+        if (side) t = [t stringByAppendingFormat:@"\n(list on the left)\n%@", [side componentsJoinedByString:@"\n"]];
+        [out addObject:[t stringByReplacingOccurrencesOfString:@"\x1e" withString:@" "]];
+    }
+    return [out componentsJoinedByString:@"\x1e"];
+}
+
+static void saw(NSString *words, uint64_t mine) {
+    pthread_mutex_lock(&lock);
+    bool now = mine == look_turn;
+    if (now) seen_words = words ?: @"";
+    pthread_mutex_unlock(&lock);
+    if (now) post(EV_LOOKED);
+}
+
+uint64_t nos_may_look(uint64_t ask) {
+    if (test_board) return NSProcessInfo.processInfo.environment[@"JARVIS_TEST_SCREEN"] ? 1 : 0;
+    if (CGPreflightScreenCaptureAccess()) return 1;
+    if (ask) {
+        // The first time macOS shows its own box. After that only its settings page helps.
+        CGRequestScreenCaptureAccess();
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];
+    }
+    return 0;
+}
+
+uint64_t nos_look(void) {
+    pthread_mutex_lock(&lock);
+    uint64_t mine = ++look_turn;
+    seen_words = nil;
+    [queue removeObject:@(EV_LOOKED)];
+    pthread_mutex_unlock(&lock);
+    if (!nos_may_look(0) || nos_locked()) return 1;
+    if (test_board) {
+        // A picture in place of the screen, and its windows: name|x|y|w|h, split by ";".
+        NSDictionary *e = NSProcessInfo.processInfo.environment;
+        NSImage *i = [[NSImage alloc] initWithContentsOfFile:e[@"JARVIS_TEST_SCREEN"]];
+        CGImageRef img = [i CGImageForProposedRect:NULL context:nil hints:nil];
+        NSMutableArray *w = [NSMutableArray new];
+        for (NSString *one in [e[@"JARVIS_TEST_WINDOWS"] componentsSeparatedByString:@";"]) {
+            NSArray *p = [one componentsSeparatedByString:@"|"];
+            if (p.count == 5) [w addObject:p];
+        }
+        NSString *words = img ? words_of(img, w) : @"";
+        // It comes later, as the real one does.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ saw(words, mine); });
+        return 0;
+    }
+    pid_t front = app_at_start ?: NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *c, NSError *err) {
+        if (err || !c.displays.count) { saw(@"", mine); return; }
+        // Front to back, as macOS lists them.
+        NSArray *order = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        NSMutableDictionary *by = [NSMutableDictionary new];
+        for (SCWindow *w in c.windows) by[@(w.windowID)] = w;
+        NSMutableArray<SCWindow *> *shown = [NSMutableArray new];
+        CGRect first = CGRectNull;
+        for (NSDictionary *d in order) {
+            SCWindow *w = by[d[(id)kCGWindowNumber]];
+            if (!w || w.windowLayer != 0 || w.owningApplication.processID == getpid() || w.frame.size.width < 80 || w.frame.size.height < 60) continue;
+            [shown addObject:w];
+            if (CGRectIsNull(first) && w.owningApplication.processID == front) first = w.frame;
+        }
+        if (CGRectIsNull(first) && shown.count) first = shown[0].frame;
+        // The screen their app is on.
+        SCDisplay *at = c.displays[0];
+        for (SCDisplay *d in c.displays) if (!CGRectIsNull(first) && CGRectContainsPoint(d.frame, CGPointMake(CGRectGetMidX(first), CGRectGetMidY(first)))) at = d;
+        NSMutableArray *hide = [NSMutableArray new];
+        for (SCRunningApplication *r in c.applications) if (r.processID == getpid() || never_seen(r.bundleIdentifier, r.applicationName)) [hide addObject:r];
+        NSMutableArray *names = [NSMutableArray new];
+        for (SCWindow *w in shown) {
+            if (never_seen(w.owningApplication.bundleIdentifier, w.owningApplication.applicationName)) continue;
+            NSString *n = w.owningApplication.applicationName ?: @"";
+            if (w.title.length && ![w.title isEqual:n]) n = [n stringByAppendingFormat:@", %@", w.title];
+            [names addObject:@[n, @((w.frame.origin.x - at.frame.origin.x) / at.width), @((w.frame.origin.y - at.frame.origin.y) / at.height), @(w.frame.size.width / at.width), @(w.frame.size.height / at.height)]];
+        }
+        SCContentFilter *f = [[SCContentFilter alloc] initWithDisplay:at excludingApplications:hide exceptingWindows:@[]];
+        SCStreamConfiguration *k = [SCStreamConfiguration new];
+        k.width = (size_t)(at.width * f.pointPixelScale);
+        k.height = (size_t)(at.height * f.pointPixelScale);
+        k.showsCursor = NO;
+        [SCScreenshotManager captureImageWithFilter:f configuration:k completionHandler:^(CGImageRef img, NSError *e2) {
+            if (!img || e2) { saw(@"", mine); return; }
+            CGImageRetain(img);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                saw(words_of(img, names), mine);
+                CGImageRelease(img);
+            });
+        }];
+    }];
+    return 0;
+}
+
+uint64_t nos_seen(uint8_t *out, size_t cap) {
+    pthread_mutex_lock(&lock);
+    NSString *s = seen_words ?: @"";
+    seen_words = nil;
+    pthread_mutex_unlock(&lock);
+    return give(s, out, cap);
 }
 
 // ---- copied text

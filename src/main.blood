@@ -35,6 +35,12 @@ extern service Mac {
     /// The words so far, in a pause that may be the end. `early_took` keeps the same sound from coming again.
     fn early(mut out: [u8]) -> u64 = "nos_early"
     fn early_took() = "nos_early_took"
+    /// One look at the screen, read on this Mac: 0 it comes as an event, 1 not allowed yet.
+    fn look() -> u64 = "nos_look"
+    /// Whether the screen may be seen: 1 yes. With ask 1 the page of System Settings opens.
+    fn may_look(ask: u64) -> u64 = "nos_may_look"
+    /// The words of that look, once: windows split by \\x1e, the front one first.
+    fn seen(mut out: [u8]) -> u64 = "nos_seen"
     /// Fills the settings window. `show` 0 only refreshes it when it is open, else it opens on page `show` - 1.
     fn settings(text: [u8], show: u64) = "nos_settings"
     /// While it is 1, what I say goes into that window and the box stays closed.
@@ -47,6 +53,8 @@ extern service Mac {
     fn settings_picture(path: [u8], page: u64) -> u64 = "nos_settings_picture"
     /// Test runs: these words were said in the room.
     fn test_heard(words: [u8]) = "nos_test_heard"
+    /// Pieces of talk that are not words yet.
+    fn hears() -> u64 = "nos_hears"
     /// Milliseconds since a voice was last heard.
     fn since_voice() -> u64 = "nos_since_voice"
     /// Records into this folder. The path without its ending, or nothing.
@@ -326,6 +334,11 @@ priv struct App {
     fit_next_ms: u64 = 0
     file_name: str = ""
     file_text: str = ""
+    /// The question a look at the screen is for, and the words found. Gone when it is answered or sent away.
+    look_for: str = ""
+    look_words: str = ""
+    /// Test runs: the next line does not wait for a look to end.
+    hurry: bool = false
     file_cut: bool = false
     /// An answer just came, so "Copy the answer" goes on top.
     answered: bool = false
@@ -1132,6 +1145,106 @@ priv fn question(mut a: App, asked_who: str, q: str) needs { Mac } {
     if !run_tool(mut a, Job.Answer, who, args, text, "") { say("${who_name(who)} is not installed on this Mac.", false) }
 }
 
+/// One look, only when asked. The picture never leaves this function's Mac side: it becomes words and is gone.
+priv fn look(mut a: App, q: str) needs { Mac } {
+    if q.len() > 400 {
+        say("That question is too long for me.", false)
+        return
+    }
+    let who = usual(a)
+    if !has_model(a) && !is_online(who) {
+        choose_writer(mut a, "To tell you about your screen I need an AI.")
+        return
+    }
+    if care(q) == Care.Nobody {
+        say("That has something private in it, so I asked nobody.\nLeave the private part out and ask again.", false)
+        return
+    }
+    // The box goes first: what is under it can be seen, and the answer finds the same place as after talking.
+    Mac.hide()
+    let _ = may_start(mut a.s, Mac.now_ms())
+    if Mac.look() == 1 {
+        a.rows = [MenuRow { name: "Open that page", hint: "then switch Jarvis on", run: "=screen allow" }, MenuRow { name: "Not now", run: "=no" }]
+        a.typed = ""
+        pose("oops", false)
+        put_menu(mut a, "macOS has to allow me to see the screen first. I look only when you ask.", "", 1)
+        menu_opened(mut a.s, Mac.now_ms())
+        return
+    }
+    a.look_for = q.clone()
+    say("Looking at your screen…", false)
+    a.s.show_ms = 15000
+}
+
+/// The words are there. This Mac answers when it can; an online AI only after a yes with the hand.
+priv fn looked(mut a: App) needs { Mac } {
+    let buf: Vec<u8> = Vec.filled(BUF, 0u8)
+    let n = Mac.seen(mut buf.items.slice_mut(0, BUF))
+    let q = a.look_for.clone()
+    a.look_for = ""
+    // Sent away, or something else was asked in the meantime.
+    if q.len() == 0 || a.s.phase != Phase.Showing { return }
+    let part = look_part(to_text(buf, n), who_talks(q))
+    if part.trim().len() == 0 {
+        pose("oops", false)
+        say("I found no words on your screen.", false)
+        return
+    }
+    let who = usual(a)
+    let sees = setting(settings(a), "screen")
+    if has_model(a) && !(is_online(who) && sees == who) {
+        a.who = "mac"
+        say("Your Mac is reading it…", false)
+        start_work(mut a, Job.Answer, LOOK_RULES, look_talk(part, q))
+        return
+    }
+    a.look_words = part
+    a.look_for = q.clone()
+    // "My salary on my screen" needs a yes each time.
+    if sees == who && care(q) == Care.Free {
+        look_send(mut a, who)
+        return
+    }
+    // "No" is first: this may come up while the hands type elsewhere, and a Return must not send anything.
+    a.rows = [
+        MenuRow { name: "No", hint: "Esc", run: "=no" },
+        MenuRow { name: "Yes, this time", hint: "the words on screen, no picture", run: "=screen once" },
+        MenuRow { name: "Yes, whenever I ask", hint: "change it in Settings, AI", run: "=screen always" },
+        MenuRow { name: "Get the local model instead", hint: "then nothing leaves this Mac", run: "=screen local" },
+    ]
+    a.typed = ""
+    put_menu(mut a, "May ${who_name(who)} read the words on your screen to answer?", "", 1)
+    menu_opened(mut a.s, Mac.now_ms())
+}
+
+priv fn look_send(mut a: App, who: str) needs { Mac } {
+    let talk = look_talk(look_safe(a.look_words), a.look_for)
+    a.look_words = ""
+    a.look_for = ""
+    a.who = who.clone()
+    say("${who_name(who)} is reading it…", false)
+    let text = if who == "claude" { talk } else { "${LOOK_RULES}\n\n${talk}" }
+    if !run_tool(mut a, Job.Answer, who, online_args(who, LOOK_RULES), text, "") { say("${who_name(who)} is not installed on this Mac.", false) }
+}
+
+priv fn screen_run(mut a: App, what: str) needs { Mac } {
+    if what == "allow" {
+        let _ = Mac.may_look(1)
+        say("Switch Jarvis on in that list, then ask me again. macOS may want to open me again first.", false)
+        return
+    }
+    let who = usual(a)
+    if what == "local" {
+        a.look_words = ""
+        a.look_for = ""
+        choose_writer(mut a, "With the local model, your screen stays on this Mac.")
+        return
+    }
+    if a.look_words.len() == 0 || !is_online(who) { return }
+    if what == "always" { let _ = set(a, "screen", who) }
+    look_send(mut a, who)
+}
+
 /// Limits come from the AI itself and take a few seconds; everything else is already there to look at.
 priv fn next_account(mut a: App) needs { Mac } {
     while a.left.len() > 0 {
@@ -1688,7 +1801,7 @@ priv fn restore(mut a: App) needs { Mac } {
                 // So does who hears and who answers. A program out of a file is asked about before it runs.
                 let t = if KEPT[i] == "settings.txt" {
                     let all = with_setting(with_setting(parts[i], "backup", folder), "backed up", last)
-                    for key in ["sync", "always", "writer", "ask", "writer model", "speech model"] { all = with_setting(all, key, setting(settings(a), key)) }
+                    for key in ["sync", "always", "writer", "ask", "screen", "writer model", "speech model"] { all = with_setting(all, key, setting(settings(a), key)) }
                     all
                 } else if KEPT[i] == "shortcuts.txt" { asked_again(parts[i]) } else { parts[i].clone() }
                 if synced { t = added_back(KEPT[i], load(path_of(a, KEPT[i])) ?? "", t) }
@@ -2429,6 +2542,8 @@ priv fn file_run(mut a: App, what: str) needs { Mac } {
 
 /// The selected text if there is some, else what was copied. `from_keys` was the shortcut: then only a selection counts.
 priv fn fix_here(mut a: App, from_keys: bool) needs { Mac } {
+    a.look_for = ""
+    a.look_words = ""
     let buf: Vec<u8> = Vec.filled(BUF, 0u8)
     let n: u64 = 0
     let touring = on_step(a, "fix") && Mac.on_tour() == 1
@@ -2536,6 +2651,9 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
         ask_first(mut a, ask, if does.len() > 0 { does } else if sends { "Fix the text you selected, with ${who_name(writer(a))}" } else { "Do what I said" }, "That needs your hand, not only a voice. Shall I?")
         return true
     }
+    // Something else is asked now: an older look is not answered any more.
+    a.look_for = ""
+    a.look_words = ""
     let chooses = match ask {
         .Writer(_) => true
         _ => false
@@ -2580,6 +2698,7 @@ priv fn obey(mut a: App, ask: Ask) -> bool needs { Mac } {
             }
         }
         .Question(who, q) => question(mut a, who, q)
+        .Look(q) => look(mut a, q)
         .Answerer(who) => if who == "mac" && !has_model(a) {
             set_writer(mut a, "mac")
         } else {
@@ -2718,6 +2837,10 @@ priv fn page_text(a: App) -> str needs { Mac } {
     let choices = "This Mac=${if ready { "use local model" } else { "=box choose ai" }}|Claude=connect claude|Codex=connect codex"
     out.push(cell(2, ["pick", "Fixes text and answers", if who == "claude" { "Claude" } else if who == "codex" { "Codex" } else if who == "mac" { "This Mac" } else { "" }, "Claude and Codex are online: what you ask leaves this Mac. Your voice never does.", choices]))
     out.push(cell(2, ["button", if ready { "Local model: ${file_name(a.model)}" } else { "No local model yet" }, if ready { "Change" } else { "Choose" }, "Works offline. Any .gguf file will do.", "=box choose ai"]))
+    let eye = Mac.may_look(0) == 1
+    out.push(cell(2, ["button", "Look at my screen", if eye { "Try it" } else { "Allow" }, if eye { "\"What is Max saying?\" One look when you ask, then forgotten." } else { "macOS asks once. I look only when you ask." }, if eye { "=box look at my screen" } else { "=screen allow" }]))
+    let asks = usual(a)
+    if is_online(asks) { out.push(cell(2, ["switch", "${who_name(asks)} may read the words on it", if setting(known, "screen") == asks { "on" } else { "off" }, "Off: I ask you each time. The picture never leaves this Mac.", "=screen on ${asks}|=screen off"])) }
     // Keys
     for i in 0..KEYS.len() { out.push(cell(3, ["keys", capital(KEYS[i][1]).replace("an ai", "an AI").replace("Ai usage", "AI usage"), key_text(keys_of(known, i)), "", "shortcut for ${KEYS[i][0]} is "])) }
     out.push(cell(3, ["head", "My shortcuts: one word that does something"]))
@@ -2778,6 +2901,10 @@ priv fn setting_did(mut a: App, run: str) needs { Mac } {
     if run.starts_with("=login ") {
         let want: u64 = if run == "=login on" { 1 } else { 0 }
         if Mac.login(want) != want { say("macOS did not allow it. Look in System Settings, General, Login Items.", false) }
+    } else if run == "=screen allow" {
+        let _ = Mac.may_look(1)
+    } else if run.starts_with("=screen on ") || run == "=screen off" {
+        let _ = set(a, "screen", if run == "=screen off" { "" } else { run[11..run.len()].clone() })
     } else if run.starts_with("=pet ") {
         health_run(mut a, "pet ${run[5..run.len()]}")
     } else {
@@ -2989,7 +3116,7 @@ priv fn overheard_early(mut a: App) needs { Mac } {
         }
         .Away => true
         .Typing(_) => true
-        .Words(w) => a.lead.len() == 0 && (is_whole(understand(w)) || quick_does(quick_file(a), w).len() > 0)
+        .Words(w) => a.lead.len() == 0 && (is_whole(understand(as_meant(w))) || quick_does(quick_file(a), w).len() > 0)
         .No => false
     }
     if !whole { return }
@@ -3083,7 +3210,7 @@ priv fn act_on(mut a: App, c: Called) needs { Mac } {
         }
         .Words(w) => {
             // Work that is still going makes room: the newest wish counts.
-            let whole = "${a.lead}${mended(w)}"
+            let whole = as_meant("${a.lead}${mended(w)}")
             if whole != "code for " && is_hanging(whole) {
                 // Stopped in the middle: the rest is still coming.
                 pose("listen", false)
@@ -3098,12 +3225,14 @@ priv fn act_on(mut a: App, c: Called) needs { Mac } {
 }
 
 /// Does what was said, as if the keys had been held.
-priv fn wish(mut a: App, whole: str) needs { Mac } {
+priv fn wish(mut a: App, said: str) needs { Mac } {
+    let whole = as_meant(said)
     if is_typing(a) { a.half_typed = typed_now() }
     a.waits_until = 0
     a.lead = ""
     // The box that is open for typing goes first: the answer never takes the keyboard.
     Mac.hide()
+    Mac.mark_app()
     forget_said(mut a)
     a.form = ""
     let _ = may_start(mut a.s, Mac.now_ms())
@@ -3315,6 +3444,7 @@ priv fn drop_quick(mut a: App, word: str) needs { Mac } {
 
 /// Does what a quick word stands for.
 priv fn do_quick(mut a: App, does: str) needs { Mac } {
+    forget_said(mut a)
     let k = quick_kind(does)
     let b = std.bytes.of_str(k[1])
     if k[0] == "open" {
@@ -3770,6 +3900,10 @@ priv fn read_chosen(mut a: App) needs { Mac } {
         say("${run[6..run.len()]}\n\nCopied. Press ⌘V to paste.", false)
         return
     }
+    if run.starts_with("=screen ") {
+        screen_run(mut a, run[8..run.len()].clone())
+        return
+    }
     if run.starts_with("=mac ") {
         question(mut a, "mac", run[5..run.len()].clone())
         return
@@ -3985,6 +4119,9 @@ priv fn end_quiet(mut a: App) needs { Mac } {
 priv fn forget_said(mut a: App) {
     a.said = ""
     a.guess = Ask.Words
+    // A look that is still on its way answers nothing any more.
+    a.look_for = ""
+    a.look_words = ""
 }
 
 priv fn event_of(code: u64) -> Event {
@@ -4165,6 +4302,15 @@ priv fn check_file(mut a: App, path: str, shot: str, dictate: bool) -> u8 needs 
 priv fn finish_line(mut a: App, line: str) needs { Mac, std.sys.Stdio } {
     while a.s.phase == Phase.Working { perform(step(mut a.s, event_of(Mac.next_event(50)), Mac.now_ms()), mut a) }
     settle(mut a)
+    // A look takes a moment, and the box goes on meanwhile, as in real use.
+    let until = Mac.now_ms() + 20000
+    while !a.hurry && a.look_for.len() > 0 && a.look_words.len() == 0 && Mac.now_ms() < until {
+        if Mac.next_event(50) == 34 { looked(mut a) }
+        settle(mut a)
+    }
+    a.hurry = false
+    while a.s.phase == Phase.Working { perform(step(mut a.s, event_of(Mac.next_event(50)), Mac.now_ms()), mut a) }
+    settle(mut a)
     if a.sync_asked { maybe_sync(mut a) }
     std.sys.Stdio.eprintln("> ${line}\n${heard_on_screen()}\n")
 }
@@ -4254,6 +4400,10 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
             finish_line(mut a, line)
             continue
         }
+        if line == "@hurry" {
+            a.hurry = true
+            continue
+        }
         if line == "@deaf" {
             // Held, and nothing was said.
             a.s.phase = Phase.Thinking
@@ -4280,9 +4430,12 @@ priv fn check_lines(mut a: App, lines: Vec<str>) -> u8 needs { Mac, std.sys.Stdi
             let _ = Mac.ears(1)
             let live = line.starts_with("@live ")
             let _ = Mac.test_room(p.view_of(), if live { 1 } else { 0 })
-            until = Mac.now_ms() + (if live { 32000 } else { 3000 })
+            let start = Mac.now_ms()
+            until = start + (if live { 32000 } else { 3000 })
             while Mac.now_ms() < until {
                 let code = Mac.next_event(50)
+                // A busy Mac needs longer: what was said is always heard to its end.
+                if !live && Mac.hears() > 0 && Mac.now_ms() < start + 40000 { until = Mac.now_ms() + 2500 }
                 if code == 26 || code == 28 {
                     // How fast it is, from the last sound of the voice to what is on screen.
                     let before = heard_on_screen()
@@ -4438,6 +4591,10 @@ priv fn run() -> u8 needs { Mac, std.sys.Env, std.sys.Stdio } {
         if code >= 26 && code <= 28 {
             if code == 26 { overheard(mut a) } else if code == 27 { taped(mut a) } else { overheard_early(mut a) }
             settle(mut a)
+            continue
+        }
+        if code == 34 {
+            looked(mut a)
             continue
         }
         if code == 29 {
