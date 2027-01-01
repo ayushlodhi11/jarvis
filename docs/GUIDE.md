@@ -259,7 +259,7 @@ This is a beta. Ask about what is in front of you. Type it, or say it with or wi
 
 | Say | You get |
 |---|---|
-| "what is Max saying?" | what Max wrote in the chat on your screen |
+| "what is Max saying?" | Max's own words from the chat on your screen, at once and without an AI |
 | "explain this error" | what went wrong, and where |
 | "look at my screen" | the main points |
 | "look at my screen and tell me who is late" | an answer to that |
@@ -269,6 +269,7 @@ How it works, and what it does not do:
 - It looks once, only when you ask. It never watches in the background.
 - The picture becomes words on your Mac and is gone. It is never saved and never sent.
 - With the local model, the words stay on your Mac too.
+- In a chat with a name and a time above each message, it shows what the person wrote, word for word. In other chats the AI answers, and a small one can mix up who said what: look yourself when it matters.
 - With Claude or Codex it asks you first, with "No" picked. "Yes, whenever I ask" can be changed in Settings, AI. A voice alone cannot say yes.
 - For an online AI, lines that look private (passwords, keys, card and ID numbers) are left out. That is a careful guess, not a promise: with something secret on screen, say no.
 - Password managers are left out of the picture.

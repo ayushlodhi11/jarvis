@@ -118,3 +118,74 @@ priv fn is_label(line: str) -> bool {
 
 /// What the AI gets: the screen, then the question.
 pub fn look_talk(part: str, question: str) -> str { "<screen>\n${part.replace("<screen>", "").replace("</screen>", "").replace("\u{1e}", " ")}\n</screen>\n\nQuestion: ${question.replace("\u{1e}", " ")}" }
+
+/// "Priya Nair  10:02 AM" stands above a message: the name in it. "" for every other line.
+pub fn chat_name(line: str) -> str {
+    let name = ""
+    let timed = false
+    let words: u64 = 0
+    for raw in line.trim().split(" ") {
+        let w = raw.replace(",", "").replace("(", "").replace(")", "")
+        if w.len() == 0 || w == "·" || w == "•" || w == "-" || w == "|" { continue }
+        let low = std.text.ascii_lower_str(w)
+        if is_clock(low) {
+            timed = true
+            continue
+        }
+        if low == "am" || low == "pm" || low == "at" || low == "today" || low == "yesterday" { continue }
+        // A name is before the time, and has a capital.
+        if timed || w.byte(0) >= 97 && w.byte(0) <= 122 || w.byte(0) < 65 || w.ends_with(".") && w.len() > 3 || w.ends_with("?") || w.ends_with(":") { return "" }
+        name.push("${if words > 0 { " " } else { "" }}${w}")
+        words += 1
+    }
+    if timed && words > 0 && words < 5 { name } else { "" }
+}
+
+/// "10:02", "9:15am". The last digit may be misread as something odd, never as a plain letter.
+priv fn is_clock(w: str) -> bool {
+    let p = w.replace("am", "").replace("pm", "").split(":")
+    if p.len() != 2 || p[0].len() == 0 || p[0].len() > 2 || p[1].len() < 2 || p[1].len() > 6 { return false }
+    for i in 0..p[0].len() { if p[0].byte(i) < 48 || p[0].byte(i) > 57 { return false } }
+    if p[1].byte(0) < 48 || p[1].byte(0) > 53 { return false }
+    for i in 1..p[1].len() { if p[1].byte(i) < 48 || p[1].byte(i) > 57 && p[1].byte(i) < 128 { return false } }
+    p[1].len() == 2 || p[1].byte(p[1].len() - 1) > 127
+}
+
+/// The messages of one person, from a chat with a name and a time above each message. The newest 1500 bytes.
+/// These are shown as they are, without an AI: a small one mixes up who said what, and this is at once.
+/// "" when the screen is no such chat, or has nothing of theirs.
+pub fn said_by(part: str, who: str) -> str {
+    if who.len() == 0 { return "" }
+    // The name and the time may be read as two lines.
+    let lines: Vec<str> = Vec.new()
+    for l in part.split("\n") {
+        let n = lines.len()
+        if n > 0 && is_clock(std.text.ascii_lower_str(l.trim().split(" ")[0])) && chat_name(l).len() == 0 && chat_name("${lines[n - 1]} ${l}").len() > 0 {
+            lines[n - 1] = "${lines[n - 1]} ${l}"
+        } else { lines.push(l.clone()) }
+    }
+    let out: Vec<str> = Vec.new()
+    let theirs = false
+    for l in lines {
+        // Another window, or the list on the left: no message any more.
+        if l.trim().len() == 0 || l.starts_with("(list on the left)") {
+            theirs = false
+            continue
+        }
+        let name = chat_name(l)
+        if name.len() > 0 {
+            theirs = has_name(name, who)
+            continue
+        }
+        if theirs { out.push(l.trim()) }
+    }
+    let from = out.len()
+    let size: u64 = 0
+    while from > 0 && size + out[from - 1].len() < 1500 {
+        from -= 1
+        size += out[from].len() + 1
+    }
+    let text = ""
+    for i in from..out.len() { text.push("${if i > from { "\n" } else { "" }}${out[i]}") }
+    text
+}

@@ -2906,7 +2906,11 @@ static NSString *words_of(CGImageRef img, NSArray<NSArray *> *windows) {
         // A list on the left (channels, folders) goes to the end, so it does not cut the talk in pieces.
         NSMutableArray *main = [NSMutableArray new], *side = [NSMutableArray new];
         for (NSArray *l in lines) [[l[2] doubleValue] < 0.24 && [l[3] doubleValue] < 0.32 ? side : main addObject:l[0]];
-        if (side.count < 3 || main.count < 3) { side = nil; [main removeAllObjects]; for (NSArray *l in lines) [main addObject:l[0]]; }
+        // It is only such a list when the rest starts to the right of it. Else these are short lines of the talk,
+        // like a name above a message.
+        NSUInteger under = 0;
+        for (NSArray *l in lines) if ([l[2] doubleValue] < 0.24 && [l[3] doubleValue] >= 0.32) under++;
+        if (side.count < 3 || main.count < 3 || under * 5 > main.count) { side = nil; [main removeAllObjects]; for (NSArray *l in lines) [main addObject:l[0]]; }
         if (!main.count) continue;
         NSString *name = i < windows.count ? windows[i][0] : @"Elsewhere on the screen";
         name = [[name componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];

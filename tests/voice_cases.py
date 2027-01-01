@@ -50,7 +50,7 @@ for w in ["I told Travis to add a task for the bank tomorrow.", "Remind me to ca
 
 # ---- a look at the screen, asked aloud
 for w in ["Jarvis, what is Max saying?", "Hey Jarvis, look at my screen.", "Jarvis, |700| what did Max say?"]:
-    said("screen", w, see=["fine answer"], noise=["fan"], files=app.SEES_ON, env=app.on_screen("chat", app.CHAT))
+    said("screen", w, see=["fine answer" if "look" in w else "payment tests fail"], noise=["fan"], files=app.SEES_ON, env=app.on_screen("chat", app.CHAT))
 for w in ["The jargon in this file is hard, add a task.", "The jar is full, |700| my tasks are done.", "A service call, |700| what is on my screen?"]:
     said("not for it", w, never=["added", "fine answer", "thinking", "yes?"], noise=["cafe", "street"], files=app.SEES_ON, env=app.on_screen("chat", app.CHAT))
 said("pause in the middle", "Jarvis, new task. |1200| Buy milk tomorrow.", see=["added", "buy milk", "tomorrow"], noise=["fan"])

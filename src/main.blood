@@ -1152,7 +1152,8 @@ priv fn look(mut a: App, q: str) needs { Mac } {
         return
     }
     let who = usual(a)
-    if !has_model(a) && !is_online(who) {
+    // What somebody wrote in a chat needs no AI.
+    if !has_model(a) && !is_online(who) && who_talks(q).len() == 0 {
         choose_writer(mut a, "To tell you about your screen I need an AI.")
         return
     }
@@ -1190,8 +1191,20 @@ priv fn looked(mut a: App) needs { Mac } {
         say("I found no words on your screen.", false)
         return
     }
+    let wrote = said_by(part, who_talks(q))
+    if wrote.len() > 0 {
+        a.last = wrote.clone()
+        say("In the chat on your screen:\n\n${wrote}", false)
+        a.answered = true
+        time_to_read(mut a.s, wrote.len())
+        return
+    }
     let who = usual(a)
     let sees = setting(settings(a), "screen")
+    if !has_model(a) && !is_online(who) {
+        choose_writer(mut a, "To tell you about your screen I need an AI.")
+        return
+    }
     if has_model(a) && !(is_online(who) && sees == who) {
         a.who = "mac"
         say("Your Mac is reading it…", false)
